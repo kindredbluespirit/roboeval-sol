@@ -1,0 +1,3 @@
+[submodule "worlds/RoboEval"]
+	path = worlds/RoboEval
+	url = https://github.com/Robo-Eval/RoboEval.git
