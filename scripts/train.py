@@ -72,6 +72,50 @@ def _round_signature(rounds: list[Path]) -> tuple:
     return tuple((str(p), (p / "DONE").stat().st_mtime_ns) for p in rounds)
 
 
+def _rollout_first_steps_path(run_dir: Path) -> Path:
+    return run_dir / "rollout_first_step.json"
+
+
+def _rollout_rounds_and_decays(
+    run_dir: Path,
+    rollout_dir: Path,
+    step: int,
+    *,
+    window: int,
+    decay: float,
+    decay_steps: int,
+) -> tuple[list[Path], dict[str, float]]:
+    """Newest `window` completed rounds and their age-decay sample shares."""
+    rounds = _completed_rounds(rollout_dir)
+    if window > 0:
+        rounds = rounds[-window:]
+    state_path = _rollout_first_steps_path(run_dir)
+    state: dict = {}
+    if state_path.exists():
+        try:
+            state = json.loads(state_path.read_text())
+        except (OSError, json.JSONDecodeError):
+            state = {}
+    first = state.setdefault("first_step", {})
+    changed = False
+    for p in rounds:
+        if p.name not in first:
+            first[p.name] = int(step)
+            changed = True
+    if changed:
+        tmp = state_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
+        tmp.replace(state_path)
+    decays: dict[str, float] = {}
+    for p in rounds:
+        if decay_steps > 0 and 0.0 < decay < 1.0:
+            age = max(int(step) - int(first[p.name]), 0)
+            decays[p.name] = float(decay) ** (age / float(decay_steps))
+        else:
+            decays[p.name] = 1.0
+    return rounds, decays
+
+
 def _make_iterator(dataset: RoboEvalDataset, batch_size: int, num_workers: int, seed: int):
     if len(dataset) < batch_size:
         raise ValueError(f"Dataset has {len(dataset)} frames but batch_size={batch_size}.")
@@ -108,6 +152,7 @@ def _build_dataset(
     action_horizon: int,
     scripted_weight: float,
     rollout_weight: float,
+    rollout_decays: dict[str, float] | None = None,
 ) -> RoboEvalDataset:
     sources: list[StoreSource] = []
     if scripted_paths:
@@ -118,16 +163,21 @@ def _build_dataset(
             fixed_advantage=1.0,
             share=1.0,
             weight_scale=max(float(n), 1.0) * scripted_weight,
+            force_advantage_active=True,
         ))
     if rollout_paths:
-        n = _count_frames(rollout_paths)
-        sources.append(StoreSource(
-            paths=tuple(str(p) for p in rollout_paths),
-            name="rollouts",
-            prioritized=True,
-            share=1.0,
-            weight_scale=max(float(n), 1.0) * rollout_weight,
-        ))
+        decays = rollout_decays or {}
+        for p in rollout_paths:
+            n = _count_frames([p])
+            sources.append(StoreSource(
+                paths=(str(p),),
+                name=f"rollouts_{p.name}",
+                prioritized=True,
+                share=1.0,
+                weight_scale=max(float(n), 1.0)
+                * rollout_weight
+                * float(decays.get(p.name, 1.0)),
+            ))
     if not sources:
         raise ValueError("No scripted or rollout stores available.")
     return RoboEvalDataset(
@@ -146,6 +196,14 @@ def main() -> int:
     p.add_argument("--scripted-stores", nargs="*", type=Path, default=[Path("data/stores/scripted")])
     p.add_argument("--rollout-dir", type=Path, default=None,
                    help="completed rollout stores <dir>/*/DONE (default: <run>/rollouts)")
+    p.add_argument("--bc-only", action="store_true",
+                   help="train only on scripted stores; never load or refresh rollout stores")
+    p.add_argument("--rollout-window", type=int, default=6,
+                   help="keep only the newest N completed rollout rounds (0 = all)")
+    p.add_argument("--rollout-decay", type=float, default=0.8,
+                   help="per-decay-steps sampling-share multiplier for older rollout rounds")
+    p.add_argument("--rollout-decay-steps", type=int, default=1000,
+                   help="optimizer steps between rollout-share decay steps")
     p.add_argument("--norm-stats", type=Path, default=None,
                    help="norm_stats.json (default: <run>/norm_stats.json, computed if missing)")
     p.add_argument("--steps", type=int, default=1000, help="total optimizer steps")
@@ -156,6 +214,13 @@ def main() -> int:
     p.add_argument("--lr", type=float, default=5e-5)
     p.add_argument("--weight-decay", type=float, default=1e-10)
     p.add_argument("--max-grad-norm", type=float, default=10.0)
+    p.add_argument("--beta1", type=float, default=0.9)
+    p.add_argument("--beta2", type=float, default=0.95)
+    p.add_argument("--eps", type=float, default=1e-8)
+    p.add_argument("--warmup-steps", type=int, default=1000)
+    p.add_argument("--decay-steps", type=int, default=30000,
+                   help="cosine decay horizon in absolute optimizer steps (0 disables schedule)")
+    p.add_argument("--min-lr", type=float, default=2.5e-6)
     p.add_argument("--awr-weighting", action="store_true",
                    help="optional ablation: weight the actor loss by exp(A/beta)")
     p.add_argument("--beta", type=float, default=1.0)
@@ -181,7 +246,7 @@ def main() -> int:
 
     # discover stores
     scripted_roots = list_stores(args.scripted_stores)
-    rounds = _completed_rounds(rollout_dir)
+    rounds = [] if args.bc_only else _completed_rounds(rollout_dir)
     all_data_stores = scripted_roots + rounds
     if not all_data_stores:
         raise SystemExit(
@@ -232,6 +297,11 @@ def main() -> int:
         learning_rate=args.lr,
         weight_decay=args.weight_decay,
         max_grad_norm=args.max_grad_norm,
+        betas=(args.beta1, args.beta2),
+        eps=args.eps,
+        warmup_steps=args.warmup_steps,
+        decay_steps=args.decay_steps,
+        min_lr=args.min_lr,
         beta=args.beta,
         max_weight=args.max_weight,
         use_awr_weighting=args.awr_weighting,
@@ -240,9 +310,21 @@ def main() -> int:
     algo = RECAPAlgorithm(policy, algo_cfg)
     algo.optimization_step = start_step
 
-    def refresh(rounds_now: list[Path], tag: str) -> tuple[RoboEvalDataset, object]:
-        if rounds_now:
-            compute_advantages(rounds_now)
+    def refresh(step_now: int, tag: str) -> tuple[RoboEvalDataset, object]:
+        if args.bc_only:
+            rounds_now: list[Path] = []
+            decays_now: dict[str, float] = {}
+        else:
+            rounds_now, decays_now = _rollout_rounds_and_decays(
+                args.run,
+                rollout_dir,
+                step_now,
+                window=args.rollout_window,
+                decay=args.rollout_decay,
+                decay_steps=args.rollout_decay_steps,
+            )
+            if rounds_now:
+                compute_advantages(rounds_now)
         dataset = _build_dataset(
             scripted_paths=scripted_roots,
             rollout_paths=rounds_now,
@@ -251,6 +333,7 @@ def main() -> int:
             action_horizon=config.chunk_size,
             scripted_weight=args.scripted_weight,
             rollout_weight=args.rollout_weight,
+            rollout_decays=decays_now,
         )
         loader = _make_iterator(dataset, args.batch_size, args.num_workers, args.seed + start_step)
         # infinite batch iterator
@@ -258,32 +341,52 @@ def main() -> int:
             while True:
                 for batch in loader:
                     yield batch
-        log.info(
-            "%s: dataset %d frames (%d stores, %d rounds), cameras=%s",
-            tag, len(dataset), len(scripted_roots) + len(rounds_now), len(rounds_now),
-            [mk for mk, _ in dataset.camera_map],
+        mix = []
+        if scripted_roots:
+            mix.append(f"scripted={_count_frames(scripted_roots)}f")
+        if args.bc_only:
+            mix.append("rollouts=off(bc-only)")
+        else:
+            for p in rounds_now:
+                mix.append(f"{p.name}={_count_frames([p])}f x{decays_now.get(p.name, 1.0):.2f}")
+        msg = (
+            f"[data] {tag}: dataset {len(dataset)} frames "
+            f"({len(scripted_roots)} scripted stores, {len(rounds_now)} rollout rounds), "
+            f"cameras={[mk for mk, _ in dataset.camera_map]}, mix: {', '.join(mix) or 'none'}"
         )
+        log.info("%s", msg)
+        print(msg, flush=True)
         return dataset, gen()
 
-    main_rounds = rounds
-    dataset, batch_iter = refresh(main_rounds, "data")
-    sig = _round_signature(main_rounds)
+    if args.bc_only:
+        print("[train] BC-only mode: scripted stores only; rollout refresh disabled", flush=True)
+    dataset, batch_iter = refresh(start_step, "data")
+    sig = _round_signature([] if args.bc_only else _completed_rounds(rollout_dir))
     # make an initial checkpoint so a parallel collector can start immediately
     if ckpt_before is None:
         ckpt0 = save_checkpoint(policy, norm_stats, args.run / "policies" / "step_000000", step=0)
         publish_latest(args.run, ckpt0)
         log.info("saved initial checkpoint %s", ckpt0)
 
+    if start_step >= args.steps:
+        print(
+            f"[train] start_step={start_step} >= --steps={args.steps}: nothing to do",
+            flush=True,
+        )
     t0 = time.time()
     last_log_step = start_step
     for step_idx in range(start_step, args.steps):
-        if args.refresh_every > 0 and step_idx > start_step and (step_idx - start_step) % args.refresh_every == 0:
+        if (
+            not args.bc_only
+            and args.refresh_every > 0
+            and step_idx > start_step
+            and (step_idx - start_step) % args.refresh_every == 0
+        ):
             rounds_now = _completed_rounds(rollout_dir)
             new_sig = _round_signature(rounds_now)
             if new_sig != sig:
-                main_rounds = rounds_now
                 sig = new_sig
-                dataset, batch_iter = refresh(main_rounds, f"refresh@{step_idx}")
+                dataset, batch_iter = refresh(step_idx, f"refresh@{step_idx}")
         batch = next(batch_iter)
         batch = _to_device(batch, device)
         stats = algo.update(iter([batch]))

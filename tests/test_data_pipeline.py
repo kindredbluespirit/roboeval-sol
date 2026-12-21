@@ -173,7 +173,8 @@ def test_dataset_items_masks_and_prioritized_weights(tmp_path):
     rollout = _write_store(tmp_path / "rollout", T=12, source="rollout", seed=2, advantage=adv)
     stats = compute_norm_stats([scripted, rollout], max_frames=100, max_action_chunks=10)
     sources = [
-        StoreSource(paths=(str(scripted),), name="scripted", fixed_advantage=1.0, weight_scale=10.0),
+        StoreSource(paths=(str(scripted),), name="scripted", fixed_advantage=1.0, weight_scale=10.0,
+                    force_advantage_active=True),
         StoreSource(paths=(str(rollout),), name="rollouts", prioritized=True, weight_scale=12.0),
     ]
     ds = RoboEvalDataset(sources, norm_stats=stats, use_value_targets=True)
@@ -188,10 +189,12 @@ def test_dataset_items_masks_and_prioritized_weights(tmp_path):
     assert s_item["action_is_pad"].sum() > 0  # chunk runs past the episode end
     assert s_item["task_id"] == 0
     assert s_item["advantage"] == pytest.approx(1.0)
+    assert s_item["advantage_always_active"] == pytest.approx(1.0)
     assert np.isnan(s_item["success_target"])
     assert not s_item["stage_mask"].any() and not s_item["wm_vector_mask"].any()
     r_item = ds[12]  # rollout episode, frame 2
     assert r_item["advantage"] == pytest.approx(adv[2])
+    assert r_item["advantage_always_active"] == pytest.approx(0.0)
     assert r_item["success_target"] == pytest.approx(1.0)
     assert r_item["wm_vector_mask"].any()
     assert r_item["stage_mask"][:4].all() and not r_item["stage_mask"][4]

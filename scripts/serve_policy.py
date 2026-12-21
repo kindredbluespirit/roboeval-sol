@@ -178,6 +178,7 @@ def _make_handler(server: PolicyServer):
 
         def do_GET(self):
             if self.path == "/health":
+                server.reload_if_new()
                 self._send({
                     "ok": True,
                     "checkpoint": server.checkpoint.name,

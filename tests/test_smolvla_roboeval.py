@@ -163,6 +163,14 @@ def test_advantage_token_neutral_schedule(monkeypatch):
     # Inference is always conditioned.
     _, active_inf = model._compute_advantage_token(adv, 3, torch.device("cpu"), inference=True)
     assert active_inf.all()
+    # Constant-advantage sources can force the conditioning token active even for A <= 0.
+    monkeypatch.setattr(torch, "rand", lambda *shape, **kw: torch.zeros(shape, **kw))
+    token_forced, active_forced = model._compute_advantage_token(
+        adv, 3, torch.device("cpu"), inference=False, force_active=torch.tensor([True, False, True])
+    )
+    assert active_forced.tolist() == [True, False, True]
+    assert torch.count_nonzero(token_forced[0]) > 0
+    assert torch.count_nonzero(token_forced[1]) == 0
 
 
 def test_forward_losses_and_gradients():

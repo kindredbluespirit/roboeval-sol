@@ -222,7 +222,13 @@ class SmolVLARoboEvalFlowMatching(nn.Module):
         return torch.cat([c.to(dtype=state_tokens.dtype) for c in cont] + [state_tokens], dim=1)
 
     def _compute_advantage_token(
-        self, advantage: Tensor | None, batch_size: int, device: torch.device, *, inference: bool
+        self,
+        advantage: Tensor | None,
+        batch_size: int,
+        device: torch.device,
+        *,
+        inference: bool,
+        force_active: Tensor | None = None,
     ) -> tuple[Tensor, Tensor]:
         """Return (token [B,D], active [B] bool).
 
@@ -245,6 +251,9 @@ class SmolVLARoboEvalFlowMatching(nn.Module):
         p_neutral = (1.0 - t) * cfg.neutral_prob_at_zero + t * cfg.neutral_prob_at_max
         uniform = torch.rand(batch_size, device=device)
         use_neutral = is_negative | (uniform < p_neutral)
+        if force_active is not None:
+            force = force_active.to(device=device, dtype=torch.bool).reshape(batch_size)
+            use_neutral = use_neutral & ~force
         token = torch.where(use_neutral[:, None], torch.zeros_like(token), token)
         return token, ~use_neutral
 
@@ -256,6 +265,7 @@ class SmolVLARoboEvalFlowMatching(nn.Module):
         task_id: Tensor,
         *,
         advantage: Tensor | None = None,
+        force_advantage_active: Tensor | None = None,
         inference: bool = False,
     ):
         cfg = self.config
@@ -288,7 +298,11 @@ class SmolVLARoboEvalFlowMatching(nn.Module):
 
         # Advantage token: own group (group 2), masked out when neutral.
         adv_token, adv_active = self._compute_advantage_token(
-            advantage, bsize, device, inference=inference
+            advantage,
+            bsize,
+            device,
+            inference=inference,
+            force_active=force_advantage_active,
         )
         advantage_index = sum(t.shape[1] for t in embs)
         embs.append(adv_token[:, None, :].to(dtype=embs[0].dtype))
@@ -529,6 +543,7 @@ class SmolVLARoboEvalFlowMatching(nn.Module):
         targets: dict[str, Tensor] | None = None,
         noise: Tensor | None = None,
         time: Tensor | None = None,
+        force_advantage_active: Tensor | None = None,
     ) -> tuple[Tensor, dict[str, float]]:
         """Return (per-sample total loss [B], mean metrics dict)."""
         cfg = self.config
@@ -545,7 +560,13 @@ class SmolVLARoboEvalFlowMatching(nn.Module):
             actions, noise, time, convention=FlowConvention.NOISE_AT_ONE
         )
         prefix_embs, prefix_pad, prefix_att, meta = self.embed_prefix(
-            images, img_masks, state, task_id, advantage=advantage, inference=False
+            images,
+            img_masks,
+            state,
+            task_id,
+            advantage=advantage,
+            force_advantage_active=force_advantage_active,
+            inference=False,
         )
         suffix_embs, suffix_pad, suffix_att, cond = self.embed_suffix(
             x_t, time, task_id, meta["advantage_active"]
@@ -598,6 +619,14 @@ class SmolVLARoboEvalFlowMatching(nn.Module):
             ),
             "advantage_active_frac": float(meta["advantage_active"].float().mean().detach()),
         }
+        is_scripted = targets.get("is_scripted")
+        if is_scripted is not None:
+            scr = is_scripted.to(device=device, dtype=torch.bool).reshape(bsize)
+            act_loss = action_loss.detach()
+            if scr.any():
+                metrics["action_loss_scripted"] = float(act_loss[scr].mean())
+            if (~scr).any():
+                metrics["action_loss_rollout"] = float(act_loss[~scr].mean())
         return per_sample_loss, metrics
 
     # ------------------------------------------------------------------ inference
@@ -902,6 +931,7 @@ class SmolVLARoboEvalPolicy(PreTrainedPolicy):
             "success_future_target",
             "completion_future_target",
             "action_is_pad",
+            "is_scripted",
         )
         targets = {}
         for key in keys:
@@ -929,6 +959,9 @@ class SmolVLARoboEvalPolicy(PreTrainedPolicy):
         task_id = self._prepare_task_id(batch, bsize, device)
         advantage = self._prepare_advantage(batch, bsize, device)
         episode_step = self._prepare_episode_step(batch, bsize, device)
+        force_active = _scalar_field(batch, "advantage_always_active")
+        if force_active is not None:
+            force_active = force_active.to(device=device, dtype=torch.bool).reshape(bsize)
         targets = self._targets(batch)
         per_sample_loss, metrics = self.model.forward(
             images,
@@ -941,6 +974,7 @@ class SmolVLARoboEvalPolicy(PreTrainedPolicy):
             targets=targets,
             noise=noise,
             time=time,
+            force_advantage_active=force_active,
         )
         if reduction == "none":
             return per_sample_loss, metrics

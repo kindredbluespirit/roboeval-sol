@@ -39,6 +39,18 @@ EVAL_SEED_BASE="${EVAL_SEED_BASE:-2000000}"
 BATCH_SIZE="${BATCH_SIZE:-4}"
 LR="${LR:-5e-5}"
 TRAIN_STEPS="${TRAIN_STEPS:-30000}"
+BC_STEPS="${BC_STEPS:-$TRAIN_STEPS}"
+BC_GATE_SUCCESS="${BC_GATE_SUCCESS:-0.70}"
+BC_GATE_TP="${BC_GATE_TP:-0.90}"
+REQUIRE_BC_GATE="${REQUIRE_BC_GATE:-1}"
+ROLLOUT_WINDOW="${ROLLOUT_WINDOW:-6}"
+ROLLOUT_DECAY="${ROLLOUT_DECAY:-0.8}"
+ROLLOUT_DECAY_STEPS="${ROLLOUT_DECAY_STEPS:-1000}"
+BETA1="${BETA1:-0.9}"
+BETA2="${BETA2:-0.95}"
+WARMUP_STEPS="${WARMUP_STEPS:-1000}"
+DECAY_STEPS="${DECAY_STEPS:-$TRAIN_STEPS}"
+MIN_LR="${MIN_LR:-2.5e-6}"
 SAVE_EVERY="${SAVE_EVERY:-1000}"
 LOG_EVERY="${LOG_EVERY:-10}"
 REFRESH_EVERY="${REFRESH_EVERY:-20}"
@@ -71,6 +83,8 @@ fi
 export ROOT RUN STORES PORT RESOLUTION CAMERAS FAMILIES POLICIES EPISODES
 export COLLECT_EPISODES ROLLOUTS_PER_SEED NOISE CHUNK_EXEC EVAL_EPISODES EVAL_SEED_BASE BATCH_SIZE LR TRAIN_STEPS
 export TASK
+export BC_STEPS BC_GATE_SUCCESS BC_GATE_TP REQUIRE_BC_GATE ROLLOUT_WINDOW ROLLOUT_DECAY ROLLOUT_DECAY_STEPS
+export BETA1 BETA2 WARMUP_STEPS DECAY_STEPS MIN_LR
 export SAVE_EVERY LOG_EVERY REFRESH_EVERY TRAIN_GPU SERVE_GPU LOOP_ROUNDS LOOP_SLEEP SERVER_URL
 export BUCKET SYNC_INTERVAL
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
@@ -127,8 +141,10 @@ usage() {
   cat <<EOF
 Usage: scripts/run.sh <command> [--run DIR] [--task FAMILY] [options]
 
-Single-task runs:
-  scripts/run.sh up --task LiftPot --rounds 100
+Single-task BC -> gate -> RL flow:
+  scripts/run.sh bc --task LiftPot --run runs/liftpot_bc
+  scripts/run.sh gate --task LiftPot --run runs/liftpot_bc
+  scripts/run.sh up --task LiftPot --run runs/liftpot_bc --rounds 100
   -> defaults RUN=runs/liftpot, STORES=data/stores/tasks/liftpot,
      FAMILIES=LiftPot, POLICIES=liftpot (task-isolated stores/data)
 
@@ -138,12 +154,16 @@ Eval a checkpoint while the server is running:
 Commands:
   generate [--force] [args]   generate scripted stores into \$STORES (default $STORES)
   train [--fg] [args]         launch trainer on GPU $TRAIN_GPU in the background (or --fg)
+  bc [--fg]                   BC-only trainer (scripted data, no rollout refresh) + policy server
+  gate [TAG]                  run held-out eval on LATEST and check BC_GATE_SUCCESS/BC_GATE_TP;
+                              writes \$RUN/bc_gate.json; exits non-zero on failure
   serve [--fg] [args]         launch policy server on GPU $SERVE_GPU (or --fg)
   collect [ROUND] [args]      collect one rollout round (default next free round)
   loop [--rounds N] [--start N] [--fg] [args]
                               continuously collect rollout rounds
   up [--generate] [--rounds N]
-                              generate (if needed), then start trainer, server, collector loop
+                              require a passed BC gate for LATEST, then start RL trainer,
+                              server, collector loop (REQUIRE_BC_GATE=0 to bypass)
   eval [TAG] [extra collect args]
                               held-out policy eval on the current server (success/tp/score per family)
   status                      show pids, latest checkpoint, server health, rollout count
@@ -156,7 +176,10 @@ Commands:
 
 Environment overrides (defaults):
   RUN=runs/run1 STORES=data/stores/scripted PORT=8765
-  TRAIN_GPU=0 SERVE_GPU=1 BATCH_SIZE=4 LR=5e-5 TRAIN_STEPS=30000
+  TRAIN_GPU=0 SERVE_GPU=1 BATCH_SIZE=4 LR=5e-5 TRAIN_STEPS=30000 BC_STEPS=$BC_STEPS
+  BC_GATE_SUCCESS=$BC_GATE_SUCCESS BC_GATE_TP=$BC_GATE_TP REQUIRE_BC_GATE=$REQUIRE_BC_GATE
+  ROLLOUT_WINDOW=$ROLLOUT_WINDOW ROLLOUT_DECAY=$ROLLOUT_DECAY ROLLOUT_DECAY_STEPS=$ROLLOUT_DECAY_STEPS
+  BETA1=$BETA1 BETA2=$BETA2 WARMUP_STEPS=$WARMUP_STEPS DECAY_STEPS=$DECAY_STEPS MIN_LR=$MIN_LR
   EPISODES=200 RESOLUTION=256 COLLECT_EPISODES=4 ROLLOUTS_PER_SEED=2
   NOISE=0.01 CHUNK_EXEC=5 EVAL_EPISODES=10 EVAL_SEED_BASE=2000000 CAMERAS="$CAMERAS"
   TASK="" (e.g. TASK=LiftPot for a one-task run; see --task)
@@ -259,6 +282,8 @@ do_train() {
     env PYTHONPATH="$ROOT/src" CUDA_VISIBLE_DEVICES="$TRAIN_GPU" "$TRAIN_PY" "$ROOT/scripts/train.py" \
       --run "$RUN" --scripted-stores "$STORES" --rollout-dir "$RUN/rollouts" \
       --steps "$TRAIN_STEPS" --batch-size "$BATCH_SIZE" --lr "$LR" --device cuda:0 \
+      --beta1 "$BETA1" --beta2 "$BETA2" --warmup-steps "$WARMUP_STEPS" --decay-steps "$DECAY_STEPS" --min-lr "$MIN_LR" \
+      --rollout-window "$ROLLOUT_WINDOW" --rollout-decay "$ROLLOUT_DECAY" --rollout-decay-steps "$ROLLOUT_DECAY_STEPS" \
       --save-every "$SAVE_EVERY" --log-every "$LOG_EVERY" --refresh-every "$REFRESH_EVERY" \
       --resume "$@" 2>&1 | tee -a "$LOG_DIR/train.log"
     return
@@ -268,10 +293,32 @@ do_train() {
   nohup env PYTHONPATH="$ROOT/src" CUDA_VISIBLE_DEVICES="$TRAIN_GPU" "$TRAIN_PY" "$ROOT/scripts/train.py" \
     --run "$RUN" --scripted-stores "$STORES" --rollout-dir "$RUN/rollouts" \
     --steps "$TRAIN_STEPS" --batch-size "$BATCH_SIZE" --lr "$LR" --device cuda:0 \
+    --beta1 "$BETA1" --beta2 "$BETA2" --warmup-steps "$WARMUP_STEPS" --decay-steps "$DECAY_STEPS" --min-lr "$MIN_LR" \
+    --rollout-window "$ROLLOUT_WINDOW" --rollout-decay "$ROLLOUT_DECAY" --rollout-decay-steps "$ROLLOUT_DECAY_STEPS" \
     --save-every "$SAVE_EVERY" --log-every "$LOG_EVERY" --refresh-every "$REFRESH_EVERY" \
     --resume "$@" >> "$LOG_DIR/train.log" 2>&1 < /dev/null &
   echo $! > "$(pid_file trainer)"
   echo "started trainer pid $! -> $LOG_DIR/train.log"
+}
+
+do_bc() {
+  if [[ $FG -eq 1 ]]; then
+    do_train --bc-only --steps "$BC_STEPS" --decay-steps "${BC_DECAY_STEPS:-$BC_STEPS}"
+    return
+  fi
+  do_train --bc-only --steps "$BC_STEPS" --decay-steps "${BC_DECAY_STEPS:-$BC_STEPS}"
+  for _ in $(seq 1 600); do
+    [[ -f "$RUN/policies/LATEST" ]] && break
+    sleep 1
+  done
+  if [[ ! -f "$RUN/policies/LATEST" ]]; then
+    echo "BC trainer did not produce $RUN/policies/LATEST; see $LOG_DIR/train.log" >&2
+    tail -n 30 "$LOG_DIR/train.log" >&2 || true
+    return 1
+  fi
+  do_serve
+  echo "BC phase up (scripted only, BC_STEPS=$BC_STEPS). Watch: scripts/run.sh status   |   logs"
+  echo "After BC finishes/eval: scripts/run.sh gate [TAG], then scripts/run.sh up --rounds N"
 }
 
 do_serve() {
@@ -372,6 +419,34 @@ do_loop() {
   echo "started collector loop pid $! -> $LOG_DIR/collect.log"
 }
 
+check_bc_gate() {
+  if [[ ! -f "$RUN/bc_gate.json" ]]; then
+    echo "BC gate missing: run 'scripts/run.sh gate' after BC training before starting RL." >&2
+    return 1
+  fi
+  "$TRAIN_PY" - "$RUN/bc_gate.json" "$RUN/policies/LATEST" <<'PY'
+import json, pathlib, sys
+gate = json.loads(pathlib.Path(sys.argv[1]).read_text())
+latest_path = pathlib.Path(sys.argv[2])
+latest = latest_path.read_text().strip() if latest_path.exists() else ""
+if not gate.get("passed"):
+    print(
+        f"BC gate failed: success={gate.get('success')} tp={gate.get('tp')} "
+        f"(need {gate.get('thresholds')})",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+if latest and gate.get("checkpoint") != latest:
+    print(
+        f"BC gate was for {gate.get('checkpoint')}, but LATEST is {latest}. "
+        "Re-run 'scripts/run.sh gate' on the latest checkpoint.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+print(f"BC gate passed for {gate.get('checkpoint')}: success={gate.get('success')} tp={gate.get('tp')}")
+PY
+}
+
 do_up() {
   local gen=0 rounds="$LOOP_ROUNDS"
   while [[ $# -gt 0 ]]; do
@@ -381,8 +456,17 @@ do_up() {
       *) echo "up: unknown option $1" >&2; return 2 ;;
     esac
   done
+  if [[ "$REQUIRE_BC_GATE" != 0 ]]; then
+    check_bc_gate || return 1
+  else
+    echo "WARNING: REQUIRE_BC_GATE=0, starting RL without a BC gate" >&2
+  fi
   if [[ $gen -eq 1 || ! -d "$STORES" ]] || ! compgen -G "$STORES/*/meta.json" >/dev/null; then
     do_generate
+  fi
+  if is_running trainer && ps -p "$(cat "$(pid_file trainer)")" -o args= 2>/dev/null | grep -q -- '--bc-only'; then
+    echo "BC trainer is still running; wait for it to finish (or run 'scripts/run.sh down') before starting RL." >&2
+    return 1
   fi
   do_train
   for _ in $(seq 1 600); do
@@ -426,6 +510,10 @@ do_eval() {
     [[ -f "$RUN/policies/LATEST" ]] && latest="$(cat "$RUN/policies/LATEST")"
     tag="${latest:-step_latest}"
   fi
+  # Make the server reload LATEST before /health reports the checkpoint for this eval.
+  SERVER_URL="$SERVER_URL" "$TRAIN_PY" -c \
+    "import os,urllib.request; req=urllib.request.Request(os.environ['SERVER_URL']+'/reload', data=b'{}', headers={'Content-Type':'application/json'}, method='POST'); urllib.request.urlopen(req, timeout=30).read()" \
+    >/dev/null 2>&1 || true
   local out="$RUN/eval/$tag"
   local cmd=(
     env PYTHONPATH="$ROOT/src" MUJOCO_GL=egl "$SIM_PY" "$ROOT/scripts/collect_rollouts.py"
@@ -468,6 +556,11 @@ do_status() {
     else echo "$svc: stopped"; fi
   done
   echo "latest checkpoint: $(cat "$RUN/policies/LATEST" 2>/dev/null || echo none)"
+  if [[ -f "$RUN/bc_gate.json" ]]; then
+    echo "bc gate: $(tr -d '\n' < "$RUN/bc_gate.json" | cut -c1-240)"
+  else
+    echo "bc gate: none"
+  fi
   if SERVER_URL="$SERVER_URL" "$TRAIN_PY" -c \
     "import os,urllib.request; print(urllib.request.urlopen(os.environ['SERVER_URL']+'/health', timeout=2).read().decode())" \
     2>/dev/null; then :; else echo "server health: unreachable at $SERVER_URL"; fi
@@ -501,10 +594,96 @@ do_down() {
   stop_service trainer
 }
 
+do_gate() {
+  local tag=""
+  if [[ ${#ARGS[@]} -gt 0 && "${ARGS[0]}" != -* ]]; then tag="${ARGS[0]}"; ARGS=("${ARGS[@]:1}"); fi
+  if ! is_running server; then do_serve; fi
+  if is_running trainer && ps -p "$(cat "$(pid_file trainer)")" -o args= 2>/dev/null | grep -q -- '--bc-only'; then
+    echo "WARNING: BC trainer still running; LATEST may change during gate eval." >&2
+  fi
+  local latest=""
+  [[ -f "$RUN/policies/LATEST" ]] && latest="$(cat "$RUN/policies/LATEST")"
+  if [[ -z "$tag" ]]; then tag="${latest:-step_latest}"; fi
+  local saved=("${ARGS[@]}")
+  ARGS=("$tag" "${saved[@]}")
+  if ! do_eval; then
+    ARGS=("${saved[@]}")
+    echo "gate: eval failed; see $LOG_DIR/eval.log" >&2
+    return 1
+  fi
+  ARGS=("${saved[@]}")
+  local summary="$RUN/eval/$tag/summary.json"
+  if [[ ! -f "$summary" ]]; then
+    echo "gate: eval summary missing at $summary" >&2
+    return 1
+  fi
+  if ! "$TRAIN_PY" - "$summary" "$RUN/bc_gate.json" "$tag" "$latest" "$BC_GATE_SUCCESS" "$BC_GATE_TP" <<'PY'
+import json, sys, time
+from collections import defaultdict
+from pathlib import Path
+
+summary_path, gate_path, tag, checkpoint, succ_thr, tp_thr = sys.argv[1:7]
+succ_thr, tp_thr = float(succ_thr), float(tp_thr)
+data = json.loads(Path(summary_path).read_text())
+by = defaultdict(list)
+for ep in data.get("episodes", []):
+    by[ep["family"]].append(ep)
+families = {}
+for fam in sorted(by):
+    eps = by[fam]
+    n = len(eps)
+    families[fam] = {
+        "n": n,
+        "success": sum(bool(e["success"]) for e in eps) / n,
+        "tp": sum(float(e.get("tp", 0.0) or 0.0) for e in eps) / n,
+        "score": sum(float(e.get("score", 0.0) or 0.0) for e in eps) / n,
+    }
+if families:
+    success = sum(v["success"] for v in families.values()) / len(families)
+    tp = sum(v["tp"] for v in families.values()) / len(families)
+    score = sum(v["score"] for v in families.values()) / len(families)
+else:
+    success = tp = score = 0.0
+closed_ok = all(
+    v["success"] >= succ_thr and v["tp"] >= tp_thr for v in families.values()
+) if families else False
+passed = bool(closed_ok and success >= succ_thr and tp >= tp_thr)
+gate = {
+    "passed": passed,
+    "tag": tag,
+    "checkpoint": checkpoint,
+    "success": round(success, 4),
+    "tp": round(tp, 4),
+    "score": round(score, 4),
+    "thresholds": {"success": succ_thr, "tp": tp_thr},
+    "families": families,
+    "time": time.time(),
+}
+Path(gate_path).write_text(json.dumps(gate, indent=1))
+print(
+    f"BC gate {'PASS' if gate['passed'] else 'FAIL'}: checkpoint={checkpoint} "
+    f"success={gate['success']:.3f} (need {succ_thr:.2f}), "
+    f"tp={gate['tp']:.3f} (need {tp_thr:.2f}), score={gate['score']:.3f}"
+)
+for fam, v in families.items():
+    print(
+        f"  {fam:26s} n={v['n']:3d} success={v['success']:.3f} "
+        f"tp={v['tp']:.3f} score={v['score']:.3f}"
+    )
+sys.exit(0 if gate["passed"] else 1)
+PY
+  then
+    echo "BC gate failed; see $RUN/bc_gate.json and $summary" >&2
+    return 1
+  fi
+}
+
 case "$cmd" in
   help|-h|--help) usage ;;
   generate) do_generate "${ARGS[@]}" ;;
   train) do_train "${ARGS[@]}" ;;
+  bc) do_bc ;;
+  gate) do_gate ;;
   serve) do_serve "${ARGS[@]}" ;;
   collect) do_collect ;;
   loop) do_loop "${ARGS[@]}" ;;

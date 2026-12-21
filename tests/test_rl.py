@@ -138,6 +138,39 @@ def test_recap_conditions_without_binary_key_and_awr_weighting_is_opt_in():
     assert metrics["recap_weight_mean"] == pytest.approx(expected, rel=1e-5)
 
 
+def test_optimizer_stage_lr_schedule_and_betas():
+    algo = RECAPAlgorithm(
+        _RecordingPolicy(),
+        RECAPConfig(
+            learning_rate=1e-3,
+            warmup_steps=10,
+            decay_steps=20,
+            min_lr=1e-4,
+            betas=(0.9, 0.95),
+        ),
+    )
+    assert algo._lr_for_step(0) == pytest.approx(1e-4)
+    assert algo._lr_for_step(9) == pytest.approx(1e-3)
+    assert algo._lr_for_step(10) == pytest.approx(1e-3)
+    assert 1e-4 < algo._lr_for_step(15) < 1e-3
+    assert algo._lr_for_step(20) == pytest.approx(1e-4)
+    opt = algo._optimizer()
+    assert opt.param_groups[0]["betas"] == (0.9, 0.95)
+    constant = RECAPAlgorithm(_RecordingPolicy(), RECAPConfig(learning_rate=2e-5, decay_steps=0))
+    assert constant._lr_for_step(123) == pytest.approx(2e-5)
+
+
+def test_recap_metrics_include_source_action_loss():
+    from test_smolvla_roboeval import _batch, _tiny_policy
+
+    policy = _tiny_policy(train_expert_only=False)
+    batch = _batch(with_targets=True)
+    batch["is_scripted"] = torch.tensor([1.0, 0.0])
+    loss, metrics = policy(batch, reduction="none")
+    assert "action_loss_scripted" in metrics
+    assert "action_loss_rollout" in metrics
+
+
 def test_recap_critic_loss_and_missing_critic_error():
     advantage = torch.tensor([1.0, 0.0])
     batch = {"advantage": advantage, "returns": torch.tensor([1.0, 1.0])}

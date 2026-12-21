@@ -9,6 +9,7 @@ factory and of the sibling ``lam`` repo.
 from __future__ import annotations
 
 import abc
+import math
 from collections.abc import Iterator
 from typing import Any
 
@@ -79,9 +80,26 @@ class RoboEvalRLAlgorithm(RLAlgorithm, abc.ABC):
             self._optimizers["actor"] = torch.optim.AdamW(
                 self._parameters(),
                 lr=self.config.learning_rate,
+                betas=tuple(self.config.betas),
+                eps=float(self.config.eps),
                 weight_decay=self.config.weight_decay,
             )
         return self._optimizers
+
+    def _lr_for_step(self, step: int) -> float:
+        base = float(self.config.learning_rate)
+        decay_steps = int(self.config.decay_steps)
+        warmup = max(int(self.config.warmup_steps), 0)
+        min_lr = float(self.config.min_lr)
+        if decay_steps <= 0:
+            return base
+        if warmup > 0 and step < warmup:
+            return base * float(step + 1) / float(warmup)
+        if step >= decay_steps:
+            return min_lr
+        span = max(decay_steps - warmup, 1)
+        progress = min(max((step - warmup) / span, 0.0), 1.0)
+        return min_lr + (base - min_lr) * 0.5 * (1.0 + math.cos(math.pi * progress))
 
     def get_optimizers(self) -> dict[str, torch.optim.Optimizer]:
         return self._optimizers
@@ -93,6 +111,9 @@ class RoboEvalRLAlgorithm(RLAlgorithm, abc.ABC):
 
     def _optimize(self, loss: Tensor) -> float:
         optimizer = self._optimizer()
+        lr = self._lr_for_step(self.optimization_step)
+        for group in optimizer.param_groups:
+            group["lr"] = lr
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         params = [p for group in optimizer.param_groups for p in group["params"]]

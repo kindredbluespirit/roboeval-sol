@@ -53,6 +53,9 @@ class StoreSource:
     fixed_advantage: float | None = None
     prioritized: bool = False
     weight_scale: float = 1.0
+    # Constant-advantage sources (scripted BC anchors) can disable the training-time
+    # neutral-token masking so the advantage token is always active/predictable.
+    force_advantage_active: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -229,6 +232,7 @@ class RoboEvalDataset:
             "episode_step": np.float32(fi - st),
             "is_scripted": np.float32(ep.get("source") == "scripted"),
             "is_demo": np.float32(ep.get("source") == "demo"),
+            "advantage_always_active": np.float32(src.force_advantage_active),
         }
         for model_key, cam in self.camera_map:
             img = r.image(cam, fi)  # HWC uint8
