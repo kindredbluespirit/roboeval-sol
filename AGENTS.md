@@ -50,7 +50,9 @@ RoboEval-specific model/data/controller code.
     config/checkpoint helpers; torch/lerobot, training venv only).
   - `scripts/`: `generate_scripted_data.py`, `compute_norm_stats.py`,
     `compute_advantages.py` (sim/numpy); `train.py`, `serve_policy.py`
-    (training venv); `collect_rollouts.py` (simulator venv, HTTP client).
+    (training venv); `collect_rollouts.py` (simulator venv, HTTP client);
+    `run.sh` (wrapper CLI for generate/train/serve/collect/loop/up/status/logs/down);
+    `hf_sync.py` (optional HF Storage Bucket sync + repo publishing).
   - `src/roboeval_sol/rl/`: RoboEval RL algorithms and utils ported from `lam`
     (`AWRAlgorithm`, `RECAPAlgorithm`, `PPOAlgorithm`, `GRPOAlgorithm`,
     `OnPolicyTrainer`, `batch`, `losses`, `advantages`). Self-contained: no
@@ -189,17 +191,21 @@ PYTHONPATH=$PWD/src MUJOCO_GL=egl /home/user/unshared/robotics_root/RoboEval/.ve
   scripts/generate_scripted_data.py --out data/stores/scripted --policies liftpot --episodes 4 \
   --cameras head front external left_wrist right_wrist --resolution 256
 
-# trainer (GPU 0) / policy server (GPU 1) / collector (sim env) — run in parallel
-CUDA_VISIBLE_DEVICES=0 PYTHONPATH=$PWD/src ../lam/.venv/bin/python scripts/train.py \
-  --run runs/my_run --scripted-stores data/stores/scripted \
-  --rollout-dir runs/my_run/rollouts --steps 10000 --batch-size 4 --device cuda:0 --refresh-every 20
-CUDA_VISIBLE_DEVICES=1 PYTHONPATH=$PWD/src ../lam/.venv/bin/python scripts/serve_policy.py \
-  --run runs/my_run --port 8765 --device cuda:0
-MUJOCO_GL=egl PYTHONPATH=$PWD/src /home/user/unshared/robotics_root/RoboEval/.venv/bin/python \
-  scripts/collect_rollouts.py --server http://127.0.0.1:8765 \
-  --out runs/my_run/rollouts/round_0001 --families LiftPot --episodes-per-family 2 \
-  --rollouts-per-seed 2 --noise 0.01 --cameras head front external left_wrist right_wrist \
-  --resolution 256 --chunk-exec 5
+# Wrapper flow (preferred): all settings are env-overridable, logs under runs/<name>/logs/
+scripts/run.sh generate --run runs/run1        # scripted stores -> data/stores/scripted
+scripts/run.sh up --run runs/run1 --rounds 100 # generate if needed + trainer + server + collector loop
+scripts/run.sh status --run runs/run1
+scripts/run.sh logs --run runs/run1
+scripts/run.sh down --run runs/run1
+# or individual pieces: scripts/run.sh train/serve/collect/loop --run runs/run1
+
+# Optional Hugging Face Storage Bucket (live bus) + repo publish:
+# recommended: public bucket kindredbluespirit/roboeval-sol-run (override RBE_BUCKET),
+# model repo kindredbluespirit/roboeval-sol-smolvla, dataset repo kindredbluespirit/roboeval-sol-data
+scripts/run.sh hf create-bucket --run runs/run1
+scripts/run.sh sync-trainer --run runs/run1   # pushes policies, pulls rollouts
+scripts/run.sh hf publish-model --run runs/run1
+scripts/run.sh hf publish-data --run runs/run1 --all-rollouts
 
 # headless scripted episode smoke run (uses RoboEval env + our controllers)
 PYTHONPATH=$PWD/src MUJOCO_GL=egl /home/user/unshared/robotics_root/RoboEval/.venv/bin/python \
