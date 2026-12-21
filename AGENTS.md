@@ -22,8 +22,8 @@ RoboEval-specific model/data/controller code.
   SmolVLA.
 - **`main` is reserved for manual coding by the user.** Work on a feature branch
   and leave `main` untouched unless the user explicitly asks.
-- **Autocommit changes** on the active feature branch once work is ready. Do not
-  push unless asked.
+- **Autocommit and auto-push changes** on the active feature branch after every
+  edit (user override, 2026-12-21). Do not push `main` unless explicitly asked.
 
 ## Current branches / state (`roboeval-sol`)
 
