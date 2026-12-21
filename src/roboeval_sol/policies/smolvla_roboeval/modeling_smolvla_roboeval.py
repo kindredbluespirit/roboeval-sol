@@ -21,9 +21,8 @@ Batch contract (all keys with leading batch dimension B):
     observation.state                           [B,30] (or [B,T,30])
     action                                      [B,30,14]
     task_id                                     int [B] in [0, 7]
-    advantage                                   float [B] (normalised, clipped [-2, 2]; optional -> 0)
+    advantage                                   float [B] (continuous, normalised, clipped [-2, 2]; optional -> 0)
     episode_step                                float [B] (optional -> 0)
-    advantage_conditioned                       optional alias for advantage
 Training targets (all optional; missing targets contribute 0 loss):
     success_target, completion_target, completion_weight_scale,
     stage_target [B,5], stage_mask [B,5],
@@ -876,8 +875,6 @@ class SmolVLARoboEvalPolicy(PreTrainedPolicy):
         self, batch: dict[str, Tensor], batch_size: int, device: torch.device
     ) -> Tensor:
         advantage = _scalar_field(batch, "advantage")
-        if advantage is None:
-            advantage = _scalar_field(batch, "advantage_conditioned")
         if advantage is None:
             return torch.zeros(batch_size, device=device, dtype=torch.float32)
         return advantage.to(device=device, dtype=torch.float32).reshape(batch_size).clamp(-2.0, 2.0)

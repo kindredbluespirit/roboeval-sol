@@ -168,7 +168,9 @@ def test_advantage_token_neutral_schedule(monkeypatch):
 def test_forward_losses_and_gradients():
     policy = _tiny_policy(train_expert_only=False)
     batch = _batch(with_targets=True)
-    loss, info = policy(batch)
+    # Fix flow time inside the WM-flow window (t <= wm_flow_t_max=0.5) so the WM losses
+    # cannot vanish for an unlucky random draw.
+    loss, info = policy(batch, time=torch.full((2,), 0.25))
     assert torch.isfinite(loss)
     for key in (
         "action_loss",

@@ -27,6 +27,9 @@ RoboEval-specific model/data/controller code.
 - `scripted-controllers`: ported privileged scripted controllers + tests.
 - `smolvla-roboeval`: branched from `scripted-controllers`; contains the moved
   `smolvla_roboeval` policy/test and `train` optional dependency extra.
+- `rl-roboeval`: branched from `smolvla-roboeval`; ports the RL algorithms
+  (AWR/RECAP/PPO/GRPO, losses, batch utils, trainer) into `roboeval_sol.rl` and
+  aligns them with the RoboEval continuous-`advantage` policy contract.
 - `main`: untouched seed commit only.
 
 ## Repositories and environments
@@ -35,9 +38,17 @@ RoboEval-specific model/data/controller code.
   - `src/roboeval_sol/sim/`: privileged scripted controllers ported from Ilia's
     `RoboEvalSolution` (`scripted_*.py`, registry `scripted.py`, `Retry` wrapper).
   - `src/roboeval_sol/policies/smolvla_roboeval/`: RoboEval-adapted SmolVLA policy.
-  - `tests/`: scripted-policy tests (18) and SmolVLA-RoboEval tests (8).
+  - `src/roboeval_sol/rl/`: RoboEval RL algorithms and utils ported from `lam`
+    (`AWRAlgorithm`, `RECAPAlgorithm`, `PPOAlgorithm`, `GRPOAlgorithm`,
+    `OnPolicyTrainer`, `batch`, `losses`, `advantages`). Self-contained: no
+    runtime dependency on the `lam` repo. Algorithms consume the continuous
+    normalised `advantage` key directly; RECAP does not inject binary
+    `advantage_conditioned` and AWR weighting is opt-in
+    (`use_awr_weighting=False` by default).
+  - `tests/`: scripted-policy tests (18), SmolVLA-RoboEval tests (8), RL tests (10).
 - `../lam`: generic LeRobot extension repo. The RoboEval policy was removed from
-  it on branch `roboeval`. Generic `smolvla_lam` and RL scaffolds remain.
+  it on branch `roboeval`. Generic `smolvla_lam` and its own RL scaffolds remain;
+  `roboeval-sol` does not import or depend on it.
 - Intended two-venv layout for `roboeval-sol` (not yet created):
   - root `.venv`: training/model env (Python >=3.12/3.13, `lerobot[smolvla,dataset]`,
     torch/transformers). Install `.[train]`.
@@ -128,14 +139,13 @@ Larchenko's `RoboEvalSolution` / `PiModified` JAX model onto SmolVLA:
 3. **Current gaps before training can run:**
    - No rollout recording / rbe-store writer, no score-reward/value-target/GAE
      advantage pipeline, no dataset loader/dataloader, no training CLI.
-   - `lam` RL algorithm key mismatch: `RECAPAlgorithm`/`AWRAlgorithm` expect
-     `advantages` (plural) and inject binary `advantage_conditioned`, while the
-     policy reads continuous `advantage` (singular) first and clips to `[-2, 2]`.
-     Align on a continuous normalized `advantage` key.
+   - Policy has no `value()` / `value_loss()` hook yet (RECAP critic loss needs
+     either a separate critic or those hooks when `returns` are present).
    - `success_future_target` is collected in `_targets()` but unused by the loss.
-   - `test_forward_losses_and_gradients` has seedless random flow time and can
-     flake when all sampled `t > wm_flow_t_max=0.5` (`wm_flow_vector_loss == 0`);
-     seed or pass fixed `time`.
+   - RL is aligned on continuous normalised `advantage` (singular); legacy
+     `advantages` raises a clear error and `advantage_conditioned` was removed.
+   - Fixed: `test_forward_losses_and_gradients` now passes a fixed flow `time`
+     inside the WM-flow window instead of flaking on a random draw.
 
 ## Useful commands
 
@@ -143,8 +153,8 @@ Larchenko's `RoboEvalSolution` / `PiModified` JAX model onto SmolVLA:
 # scripted tests (sim env has numpy/scipy/pytest)
 PYTHONPATH=$PWD/src /tmp/opencode/roboeval-sol-venv/bin/python -m pytest tests/test_scripted_policies.py -q
 
-# policy tests (training env has torch/lerobot)
-PYTHONPATH=$PWD/src ../lam/.venv/bin/python -m pytest tests/test_smolvla_roboeval.py -q
+# policy + RL tests (training env has torch/lerobot; no lam import needed)
+PYTHONPATH=$PWD/src ../lam/.venv/bin/python -m pytest tests/test_smolvla_roboeval.py tests/test_rl.py -q
 
 # headless scripted episode smoke run (uses RoboEval env + our controllers)
 PYTHONPATH=$PWD/src MUJOCO_GL=egl /home/user/unshared/robotics_root/RoboEval/.venv/bin/python \
