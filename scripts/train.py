@@ -17,6 +17,7 @@ newest one for ``scripts/serve_policy.py`` (parallel inference).
 
 from __future__ import annotations
 
+import os
 import argparse
 import json
 import logging
@@ -25,6 +26,7 @@ import time
 from pathlib import Path
 
 import numpy as np
+os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 import torch
 from torch.utils.data import DataLoader, WeightedRandomSampler
 

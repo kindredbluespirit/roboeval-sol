@@ -20,6 +20,7 @@ Response JSON:
 
 from __future__ import annotations
 
+import os
 import argparse
 import base64
 import json
@@ -30,6 +31,7 @@ from pathlib import Path
 
 import cv2
 import numpy as np
+os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 import torch
 
 import sys

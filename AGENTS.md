@@ -11,7 +11,10 @@ RoboEval-specific model/data/controller code.
   - Host GPU 0: NVIDIA RTX A4500 (20 GB)
   - Host GPU 1: NVIDIA RTX A4500 (20 GB)
   - Host GPU 2: NVIDIA GeForce RTX 3090 (24 GB) — **avoid for training/inference**.
-  - Use `CUDA_VISIBLE_DEVICES=0,1` for training/inference jobs.
+  - Use `CUDA_VISIBLE_DEVICES=0,1` for training/inference jobs **with
+    `CUDA_DEVICE_ORDER=PCI_BUS_ID`** (CUDA's default fastest-first ordering makes
+    device 0 the RTX 3090 and device 1 the first A4500; the wrapper exports
+    PCI_BUS_ID and train.py/serve_policy.py set it as a default).
 - **Do not switch to pi0.5 / pi05 / OpenPI / JAX training.** The selected
   architecture is the SmolVLA-based `smolvla_roboeval` policy because it fits the
   dual A4500 hardware constraint. If an agent is tempted to propose pi0.5 because
