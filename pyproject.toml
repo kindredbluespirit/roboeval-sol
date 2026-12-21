@@ -8,6 +8,11 @@ dependencies = [
     "scipy",
 ]
 
+[project.optional-dependencies]
+train = [
+    "lerobot[smolvla,dataset]>=0.7.1",
+]
+
 [dependency-groups]
 dev = [
     "pytest",
