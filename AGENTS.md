@@ -269,6 +269,62 @@ Larchenko's `RoboEvalSolution` / `PiModified` JAX model onto SmolVLA:
    - Prefer adding threshold/rollback in `scripts/run.sh`/train pipeline so
      `up` cannot regress the BC baseline.
 
+### Implemented (commit `1db4fb7`)
+
+- `scripts/train.py`:
+  - `--bc-only`: scripted stores only; never loads/refreshes rollout rounds.
+  - scripted source sets `force_advantage_active=True`; dataset item carries
+    `advantage_always_active`; policy skips neutral masking for those samples.
+  - rollout rounds kept individually with `--rollout-window` (default 6) and
+    age decay (`--rollout-decay 0.8` per `--rollout-decay-steps 1000`), tracked
+    in `<run>/rollout_first_step.json`; logs `[data] ... mix:` per refresh.
+  - optimizer args: `--beta1/--beta2` (default 0.9/0.95), `--warmup-steps`
+    (1000), `--decay-steps` (default 30000), `--min-lr` (2.5e-6).
+  - per-source metrics `policy_action_loss_scripted` / `_rollout` emitted when
+    batch contains `is_scripted`.
+- `src/roboeval_sol/rl/algorithms/base.py` + `configs.py`: AdamW betas/eps from
+  config and cosine-with-linear-warmup LR schedule over absolute optimizer
+  steps (`decay_steps=0` disables).
+- `scripts/run.sh`:
+  - `bc`: BC-only trainer + server (no collector). Uses `BC_STEPS` (defaults to
+    `TRAIN_STEPS`) and passes `--steps "$BC_STEPS" --decay-steps "$BC_STEPS"`.
+  - `gate [TAG]`: reload server, run held-out eval on LATEST, check per-family
+    `BC_GATE_SUCCESS` (0.70) and `BC_GATE_TP` (0.90), write `$RUN/bc_gate.json`,
+    exit non-zero on fail.
+  - `up`: requires passed `bc_gate.json` for current LATEST (unless
+    `REQUIRE_BC_GATE=0`) and refuses if BC trainer still running.
+  - `eval` POSTs `/reload` first; `/health` in `serve_policy.py` reloads LATEST.
+  - New envs: `BC_STEPS`, `BC_GATE_SUCCESS`, `BC_GATE_TP`, `REQUIRE_BC_GATE`,
+    `ROLLOUT_WINDOW`, `ROLLOUT_DECAY`, `ROLLOUT_DECAY_STEPS`, `BETA1`, `BETA2`,
+    `WARMUP_STEPS`, `DECAY_STEPS`, `MIN_LR`.
+- Tests: policy+RL+data 26 passed, scripted 18 passed; 2-step BC smoke run
+  verified (`--bc-only`, scripted-only metrics, active advantage frac 1.0).
+- Not yet implemented from plan: scripted augmentation (state/velocity dropout),
+  offline validation script, automatic background eval during BC (use `gate` or
+  `eval` manually on LATEST).
+
+### Run sequence (LiftPot)
+
+```bash
+# optional: more scripted episodes (overwrite task store; ~1.7s/episode for LiftPot)
+EPISODES=600 scripts/run.sh generate --task LiftPot --run runs/liftpot_bc --force
+
+# BC-only train (scripted, no rollouts) + policy server on GPU 1; choose budget:
+BC_STEPS=30000 TRAIN_STEPS=30000 SAVE_EVERY=1000 \
+  scripts/run.sh bc --task LiftPot --run runs/liftpot_bc
+scripts/run.sh status --task LiftPot --run runs/liftpot_bc
+
+# after BC trainer finishes (or to evaluate latest): held-out gate; tune thresholds via env
+BC_GATE_SUCCESS=0.70 BC_GATE_TP=0.90 \
+  scripts/run.sh gate --task LiftPot --run runs/liftpot_bc
+
+# only after gate passes: RL trainer resumes from BC checkpoint + collector loop
+TRAIN_STEPS=45000 scripts/run.sh up --task LiftPot --run runs/liftpot_bc --rounds 100
+```
+
+Note: `train.py --steps` is absolute total optimizer steps; RL resumes from the
+BC checkpoint, so set `TRAIN_STEPS` above the BC step count.
+
 ### Key files for this work
 
 - `scripts/train.py`: `_build_dataset` sources (`scripted_weight`,
