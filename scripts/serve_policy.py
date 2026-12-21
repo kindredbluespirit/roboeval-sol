@@ -20,21 +20,23 @@ Response JSON:
 
 from __future__ import annotations
 
-import os
 import argparse
 import base64
 import json
 import logging
+import os
+import signal
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import cv2
 import numpy as np
-os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
-import torch
 
+os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 import sys
+
+import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -92,12 +94,18 @@ class PolicyServer:
             latest = latest_checkpoint(self.run)
             if latest is None or latest == self.checkpoint:
                 return
-            self.policy = None
+            # Load the new checkpoint before swapping so a transient/broken
+            # checkpoint never leaves the server without a policy.
+            new_policy = self._load(latest)
+            new_stats = self._stats_for(latest)
+            old = self.policy
+            self.policy = new_policy
+            self.norm_stats = new_stats
+            self.checkpoint = latest
+            del old
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
-            self.norm_stats = self._stats_for(latest)
-            self.checkpoint = latest
-            self.policy = self._load(latest)
+            log.info("reloaded checkpoint %s (step %d)", latest.name, self._step_of(latest))
 
     def _step_of(self, ckpt: Path) -> int:
         f = ckpt / "STEP"
@@ -163,18 +171,26 @@ class PolicyServer:
             }
 
 
+MAX_BODY_BYTES = int(os.environ.get("RBE_MAX_BODY_BYTES", str(64 * 1024 * 1024)))
+
+
 def _make_handler(server: PolicyServer):
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
         def log_message(self, fmt, *args):
-            log.debug(fmt, *args)
+            log.debug("%s - %s", self.address_string(), fmt % args)
 
         def _send(self, obj: dict, status: int = 200) -> None:
             body = json.dumps(obj).encode()
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionResetError):
+                log.debug("client disconnected before response")
 
         def do_GET(self):
             if self.path == "/health":
@@ -182,6 +198,8 @@ def _make_handler(server: PolicyServer):
                     "ok": True,
                     "checkpoint": server.checkpoint.name,
                     "step": server._step_of(server.checkpoint),
+                    "device": str(server.device),
+                    "pid": os.getpid(),
                 })
             else:
                 self._send({"error": "not found"}, 404)
@@ -189,21 +207,32 @@ def _make_handler(server: PolicyServer):
         def do_POST(self):
             if self.path == "/reload":
                 server.reload_if_new()
-                self._send({"ok": True, "checkpoint": server.checkpoint.name})
+                self._send({"ok": True, "checkpoint": server.checkpoint.name,
+                            "step": server._step_of(server.checkpoint)})
                 return
             if self.path != "/act":
                 self._send({"error": "not found"}, 404)
                 return
             try:
                 n = int(self.headers.get("Content-Length", "0"))
+                if n < 0 or n > MAX_BODY_BYTES:
+                    self._send({"error": f"request body too large ({n} > {MAX_BODY_BYTES})"}, 413)
+                    return
                 req = json.loads(self.rfile.read(n))
                 resp = server.act(req)
+                status = 200
             except Exception as e:  # noqa: BLE001
                 log.exception("act failed")
                 resp = {"error": repr(e)}
-            self._send(resp)
+                status = 500
+            self._send(resp, status=status)
 
     return Handler
+
+
+class _Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
 
 
 def main() -> int:
@@ -227,14 +256,25 @@ def main() -> int:
                 stats = NormStats.load(cand)
                 break
     srv = PolicyServer(ckpt, stats, a.device, a.run)
-    httpd = ThreadingHTTPServer((a.host, a.port), _make_handler(srv))
+    httpd = _Server((a.host, a.port), _make_handler(srv))
+    stop = threading.Event()
+
+    def _handle_signal(signum, _frame):
+        log.info("received signal %s; shutting down", signum)
+        stop.set()
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
     log.info("serving %s on %s:%d device=%s", ckpt.name, a.host, a.port, a.device)
+    t = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.2}, daemon=True)
+    t.start()
     try:
-        httpd.serve_forever()
-    except KeyboardInterrupt:
-        pass
+        while not stop.is_set():
+            stop.wait(0.5)
+        httpd.shutdown()
     finally:
         httpd.server_close()
+    log.info("server stopped")
     return 0
 
 

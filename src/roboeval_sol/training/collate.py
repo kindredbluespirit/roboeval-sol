@@ -2,19 +2,20 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
 import torch
-
 from lerobot.configs import FeatureType, PolicyFeature
 from lerobot.utils.constants import ACTION, OBS_IMAGES, OBS_STATE
 
 from roboeval_sol.data.normalize import NormStats
 from roboeval_sol.data.store import list_stores
-from roboeval_sol.policies.smolvla_roboeval import SmolVLARoboEvalConfig, SmolVLARoboEvalPolicy
 from roboeval_sol.data.tasks import ACTION_DIM, STATE_DIM
+from roboeval_sol.policies.smolvla_roboeval import SmolVLARoboEvalConfig, SmolVLARoboEvalPolicy
 
 
 def collate_items(items: Sequence[dict[str, Any]]) -> dict[str, torch.Tensor]:
@@ -86,10 +87,22 @@ def save_checkpoint(
     step: int,
 ) -> Path:
     ckpt_dir = Path(ckpt_dir)
-    ckpt_dir.mkdir(parents=True, exist_ok=True)
-    policy.save_pretrained(ckpt_dir)
-    norm_stats.save(ckpt_dir / "norm_stats.json")
-    (ckpt_dir / "STEP").write_text(f"{int(step)}\n")
+    ckpt_dir.parent.mkdir(parents=True, exist_ok=True)
+    tmp = ckpt_dir.with_name(ckpt_dir.name + ".tmp")
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    tmp.mkdir(parents=True)
+    try:
+        policy.save_pretrained(tmp)
+        norm_stats.save(tmp / "norm_stats.json")
+        (tmp / "STEP").write_text(f"{int(step)}\n")
+        if ckpt_dir.exists():
+            shutil.rmtree(ckpt_dir)
+        os.replace(tmp, ckpt_dir)
+    except BaseException:
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+        raise
     return ckpt_dir
 
 

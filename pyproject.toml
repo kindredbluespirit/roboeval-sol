@@ -2,7 +2,7 @@
 name = "roboeval-sol"
 version = "0.1.0"
 description = "RoboEval solution: privileged scripted controllers and rollout tooling"
-requires-python = ">=3.10"
+requires-python = ">=3.13"
 dependencies = [
     "numpy",
     "scipy",
@@ -12,10 +12,14 @@ dependencies = [
 train = [
     "lerobot[smolvla,dataset]>=0.7.1",
 ]
+ops = [
+    "mlflow>=2.0",
+]
 
 [dependency-groups]
 dev = [
     "pytest",
+    "ruff",
 ]
 
 [build-system]
@@ -25,3 +29,14 @@ build-backend = "setuptools.build_meta"
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["roboeval_sol*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]
+ignore = ["E501"]

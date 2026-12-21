@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodic RoboEval Hugging Face bucket backup (%i)
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=30min
+Unit=roboeval-hf-sync@%i.service
+
+[Install]
+WantedBy=timers.target
