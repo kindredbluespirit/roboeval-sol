@@ -17,6 +17,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+RUN_EXPLICIT="${RUN:+1}"
+STORES_EXPLICIT="${STORES:+1}"
+FAMILIES_EXPLICIT="${FAMILIES:+1}"
+POLICIES_EXPLICIT="${POLICIES:+1}"
+TASK="${TASK:-}"
 RUN="${RUN:-runs/run1}"
 STORES="${STORES:-$ROOT/data/stores/scripted}"
 PORT="${PORT:-8765}"
@@ -29,6 +34,8 @@ COLLECT_EPISODES="${COLLECT_EPISODES:-4}"
 ROLLOUTS_PER_SEED="${ROLLOUTS_PER_SEED:-2}"
 NOISE="${NOISE:-0.01}"
 CHUNK_EXEC="${CHUNK_EXEC:-5}"
+EVAL_EPISODES="${EVAL_EPISODES:-5}"
+EVAL_SEED_BASE="${EVAL_SEED_BASE:-2000000}"
 BATCH_SIZE="${BATCH_SIZE:-2}"
 TRAIN_STEPS="${TRAIN_STEPS:-30000}"
 SAVE_EVERY="${SAVE_EVERY:-500}"
@@ -61,7 +68,8 @@ if [[ -z "${SIM_PY:-}" ]]; then
   fi
 fi
 export ROOT RUN STORES PORT RESOLUTION CAMERAS FAMILIES POLICIES EPISODES
-export COLLECT_EPISODES ROLLOUTS_PER_SEED NOISE CHUNK_EXEC BATCH_SIZE TRAIN_STEPS
+export COLLECT_EPISODES ROLLOUTS_PER_SEED NOISE CHUNK_EXEC EVAL_EPISODES EVAL_SEED_BASE BATCH_SIZE TRAIN_STEPS
+export TASK
 export SAVE_EVERY LOG_EVERY REFRESH_EVERY TRAIN_GPU SERVE_GPU LOOP_ROUNDS LOOP_SLEEP SERVER_URL
 export BUCKET SYNC_INTERVAL
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
@@ -73,12 +81,39 @@ FG=0
 ARGS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --run) RUN="$2"; shift 2 ;;
-    --run=*) RUN="${1#*=}"; shift ;;
+    --run) RUN="$2"; RUN_EXPLICIT=1; shift 2 ;;
+    --run=*) RUN="${1#*=}"; RUN_EXPLICIT=1; shift ;;
+    --task) TASK="$2"; shift 2 ;;
+    --task=*) TASK="${1#*=}"; shift ;;
     --fg) FG=1; shift ;;
     *) ARGS+=("$1"); shift ;;
   esac
 done
+task_to_policy() {
+  case "$1" in
+    LiftPot) echo liftpot ;;
+    LiftTray) echo lifttray ;;
+    StackTwoBlocks) echo stack ;;
+    StackSingleBookShelf) echo shelfbook ;;
+    CubeHandover) echo cubehandover ;;
+    PackBox) echo packbox ;;
+    PickSingleBookFromTable) echo pickbook ;;
+    RotateValve) echo rotatevalve ;;
+    *) return 1 ;;
+  esac
+}
+if [[ -n "$TASK" ]]; then
+  TASK_POLICY="$(task_to_policy "$TASK" || true)"
+  if [[ -z "$TASK_POLICY" ]]; then
+    echo "unknown --task '$TASK'; expected one of: LiftPot LiftTray StackTwoBlocks StackSingleBookShelf CubeHandover PackBox PickSingleBookFromTable RotateValve" >&2
+    exit 2
+  fi
+  if [[ -z "$FAMILIES_EXPLICIT" ]]; then FAMILIES="$TASK"; fi
+  if [[ -z "$POLICIES_EXPLICIT" ]]; then POLICIES="$TASK_POLICY"; fi
+  if [[ -z "$RUN_EXPLICIT" ]]; then RUN="runs/$TASK_POLICY"; fi
+  if [[ -z "$STORES_EXPLICIT" ]]; then STORES="$ROOT/data/stores/tasks/$TASK_POLICY"; fi
+  export RUN FAMILIES POLICIES STORES TASK
+fi
 if [[ "$RUN" != /* ]]; then RUN="$ROOT/$RUN"; fi
 LOG_DIR="$RUN/logs"
 mkdir -p "$RUN" "$LOG_DIR" "$RUN/rollouts"
@@ -89,7 +124,15 @@ read -r -a POLICY_ARR <<< "$POLICIES"
 
 usage() {
   cat <<EOF
-Usage: scripts/run.sh <command> [--run DIR] [options]
+Usage: scripts/run.sh <command> [--run DIR] [--task FAMILY] [options]
+
+Single-task runs:
+  scripts/run.sh up --task LiftPot --rounds 100
+  -> defaults RUN=runs/liftpot, STORES=data/stores/tasks/liftpot,
+     FAMILIES=LiftPot, POLICIES=liftpot (task-isolated stores/data)
+
+Eval a checkpoint while the server is running:
+  scripts/run.sh eval --task LiftPot [TAG]
 
 Commands:
   generate [--force] [args]   generate scripted stores into \$STORES (default $STORES)
@@ -100,6 +143,8 @@ Commands:
                               continuously collect rollout rounds
   up [--generate] [--rounds N]
                               generate (if needed), then start trainer, server, collector loop
+  eval [TAG] [extra collect args]
+                              held-out policy eval on the current server (success/tp/score per family)
   status                      show pids, latest checkpoint, server health, rollout count
   logs                        tail all logs
   down                        stop trainer, server, collector loop and sync daemons
@@ -112,7 +157,8 @@ Environment overrides (defaults):
   RUN=runs/run1 STORES=data/stores/scripted PORT=8765
   TRAIN_GPU=0 SERVE_GPU=1 BATCH_SIZE=2 TRAIN_STEPS=30000
   EPISODES=10 RESOLUTION=256 COLLECT_EPISODES=4 ROLLOUTS_PER_SEED=2
-  NOISE=0.01 CHUNK_EXEC=5 CAMERAS="$CAMERAS"
+  NOISE=0.01 CHUNK_EXEC=5 EVAL_EPISODES=5 EVAL_SEED_BASE=2000000 CAMERAS="$CAMERAS"
+  TASK="" (e.g. TASK=LiftPot for a one-task run; see --task)
   FAMILIES="$FAMILIES"
   POLICIES="$POLICIES"
   TRAIN_PY=$TRAIN_PY
@@ -371,6 +417,49 @@ do_sync_daemon() {
   echo "started sync_$role pid $! (bucket $BUCKET) -> $log"
 }
 
+do_eval() {
+  local tag=""
+  if [[ ${#ARGS[@]} -gt 0 && "${ARGS[0]}" != -* ]]; then tag="${ARGS[0]}"; ARGS=("${ARGS[@]:1}"); fi
+  if [[ -z "$tag" ]]; then
+    local latest=""
+    [[ -f "$RUN/policies/LATEST" ]] && latest="$(cat "$RUN/policies/LATEST")"
+    tag="${latest:-step_latest}"
+  fi
+  local out="$RUN/eval/$tag"
+  local cmd=(
+    env PYTHONPATH="$ROOT/src" MUJOCO_GL=egl "$SIM_PY" "$ROOT/scripts/collect_rollouts.py"
+    --server "$SERVER_URL" --out "$out"
+    --families "${FAMILY_ARR[@]}"
+    --episodes-per-family "$EVAL_EPISODES" --rollouts-per-seed 1
+    --seed-base "$EVAL_SEED_BASE" --noise 0
+    --cameras "${CAMERA_ARR[@]}" --resolution "$RESOLUTION" --chunk-exec "$CHUNK_EXEC"
+    --overwrite
+  )
+  if [[ ${#ARGS[@]} -gt 0 ]]; then cmd+=("${ARGS[@]}"); fi
+  mkdir -p "$RUN/eval" "$LOG_DIR"
+  log_section "$LOG_DIR/eval.log" "eval $tag"
+  echo "evaluating $tag -> $out (log $LOG_DIR/eval.log)"
+  run_maybe_tty "$LOG_DIR/eval.log" "${cmd[@]}"
+  if [[ -f "$out/summary.json" ]]; then
+    "$TRAIN_PY" - "$out/summary.json" <<'PY'
+import json, sys
+from collections import defaultdict
+d = json.load(open(sys.argv[1]))
+by = defaultdict(list)
+for e in d.get("episodes", []):
+    by[e["family"]].append(e)
+print("eval summary:")
+for fam in sorted(by):
+    eps = by[fam]
+    n = len(eps)
+    succ = sum(bool(e["success"]) for e in eps) / n
+    tp = sum(float(e.get("tp", 0.0) or 0.0) for e in eps) / n
+    score = sum(float(e.get("score", 0.0) or 0.0) for e in eps) / n
+    print(f"  {fam:26s} n={n:3d} success={succ:.3f} tp={tp:.3f} score={score:.3f}")
+PY
+  fi
+}
+
 do_status() {
   echo "RUN=$RUN"
   for svc in trainer server collector sync_trainer sync_collector; do
@@ -430,6 +519,7 @@ case "$cmd" in
     done
     collector_loop_body "$start" "$rounds" "$sleep_s" "${extra[@]}" ;;
   up) do_up "${ARGS[@]}" ;;
+  eval) do_eval ;;
   status) do_status ;;
   logs) do_logs ;;
   down) do_down ;;

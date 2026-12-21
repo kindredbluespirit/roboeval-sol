@@ -202,6 +202,13 @@ scripts/run.sh logs --run runs/run1
 scripts/run.sh down --run runs/run1
 # or individual pieces: scripts/run.sh train/serve/collect/loop --run runs/run1
 
+# Single-task runs (isolated stores/run by default: RUN=runs/<policy>,
+# STORES=data/stores/tasks/<policy>, FAMILIES=<Family>, POLICIES=<scripted policy>)
+scripts/run.sh down --run runs/run1
+scripts/run.sh up --task LiftPot --rounds 100
+scripts/run.sh eval --task LiftPot --run runs/liftpot   # held-out success/tp/score
+scripts/run.sh status --task LiftPot
+
 # Optional Hugging Face Storage Bucket (live bus) + repo publish:
 # recommended: public bucket kindredbluespirit/roboeval-sol-run (override RBE_BUCKET),
 # model repo kindredbluespirit/roboeval-sol-smolvla, dataset repo kindredbluespirit/roboeval-sol-data
