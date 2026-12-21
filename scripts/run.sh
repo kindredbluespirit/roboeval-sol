@@ -29,16 +29,17 @@ RESOLUTION="${RESOLUTION:-256}"
 CAMERAS="${CAMERAS:-head front external left_wrist right_wrist}"
 FAMILIES="${FAMILIES:-LiftPot LiftTray StackTwoBlocks StackSingleBookShelf CubeHandover PackBox PickSingleBookFromTable RotateValve}"
 POLICIES="${POLICIES:-packbox stack rotatevalve liftpot lifttray cubehandover pickbook shelfbook}"
-EPISODES="${EPISODES:-10}"
+EPISODES="${EPISODES:-200}"
 COLLECT_EPISODES="${COLLECT_EPISODES:-4}"
 ROLLOUTS_PER_SEED="${ROLLOUTS_PER_SEED:-2}"
 NOISE="${NOISE:-0.01}"
 CHUNK_EXEC="${CHUNK_EXEC:-5}"
-EVAL_EPISODES="${EVAL_EPISODES:-5}"
+EVAL_EPISODES="${EVAL_EPISODES:-10}"
 EVAL_SEED_BASE="${EVAL_SEED_BASE:-2000000}"
-BATCH_SIZE="${BATCH_SIZE:-2}"
+BATCH_SIZE="${BATCH_SIZE:-4}"
+LR="${LR:-5e-5}"
 TRAIN_STEPS="${TRAIN_STEPS:-30000}"
-SAVE_EVERY="${SAVE_EVERY:-500}"
+SAVE_EVERY="${SAVE_EVERY:-1000}"
 LOG_EVERY="${LOG_EVERY:-10}"
 REFRESH_EVERY="${REFRESH_EVERY:-20}"
 TRAIN_GPU="${TRAIN_GPU:-0}"
@@ -68,7 +69,7 @@ if [[ -z "${SIM_PY:-}" ]]; then
   fi
 fi
 export ROOT RUN STORES PORT RESOLUTION CAMERAS FAMILIES POLICIES EPISODES
-export COLLECT_EPISODES ROLLOUTS_PER_SEED NOISE CHUNK_EXEC EVAL_EPISODES EVAL_SEED_BASE BATCH_SIZE TRAIN_STEPS
+export COLLECT_EPISODES ROLLOUTS_PER_SEED NOISE CHUNK_EXEC EVAL_EPISODES EVAL_SEED_BASE BATCH_SIZE LR TRAIN_STEPS
 export TASK
 export SAVE_EVERY LOG_EVERY REFRESH_EVERY TRAIN_GPU SERVE_GPU LOOP_ROUNDS LOOP_SLEEP SERVER_URL
 export BUCKET SYNC_INTERVAL
@@ -155,9 +156,9 @@ Commands:
 
 Environment overrides (defaults):
   RUN=runs/run1 STORES=data/stores/scripted PORT=8765
-  TRAIN_GPU=0 SERVE_GPU=1 BATCH_SIZE=2 TRAIN_STEPS=30000
-  EPISODES=10 RESOLUTION=256 COLLECT_EPISODES=4 ROLLOUTS_PER_SEED=2
-  NOISE=0.01 CHUNK_EXEC=5 EVAL_EPISODES=5 EVAL_SEED_BASE=2000000 CAMERAS="$CAMERAS"
+  TRAIN_GPU=0 SERVE_GPU=1 BATCH_SIZE=4 LR=5e-5 TRAIN_STEPS=30000
+  EPISODES=200 RESOLUTION=256 COLLECT_EPISODES=4 ROLLOUTS_PER_SEED=2
+  NOISE=0.01 CHUNK_EXEC=5 EVAL_EPISODES=10 EVAL_SEED_BASE=2000000 CAMERAS="$CAMERAS"
   TASK="" (e.g. TASK=LiftPot for a one-task run; see --task)
   FAMILIES="$FAMILIES"
   POLICIES="$POLICIES"
@@ -257,7 +258,7 @@ do_train() {
     log_section "$LOG_DIR/train.log" "train (fg)"
     env PYTHONPATH="$ROOT/src" CUDA_VISIBLE_DEVICES="$TRAIN_GPU" "$TRAIN_PY" "$ROOT/scripts/train.py" \
       --run "$RUN" --scripted-stores "$STORES" --rollout-dir "$RUN/rollouts" \
-      --steps "$TRAIN_STEPS" --batch-size "$BATCH_SIZE" --device cuda:0 \
+      --steps "$TRAIN_STEPS" --batch-size "$BATCH_SIZE" --lr "$LR" --device cuda:0 \
       --save-every "$SAVE_EVERY" --log-every "$LOG_EVERY" --refresh-every "$REFRESH_EVERY" \
       --resume "$@" 2>&1 | tee -a "$LOG_DIR/train.log"
     return
@@ -266,7 +267,7 @@ do_train() {
   log_section "$LOG_DIR/train.log" "train"
   nohup env PYTHONPATH="$ROOT/src" CUDA_VISIBLE_DEVICES="$TRAIN_GPU" "$TRAIN_PY" "$ROOT/scripts/train.py" \
     --run "$RUN" --scripted-stores "$STORES" --rollout-dir "$RUN/rollouts" \
-    --steps "$TRAIN_STEPS" --batch-size "$BATCH_SIZE" --device cuda:0 \
+    --steps "$TRAIN_STEPS" --batch-size "$BATCH_SIZE" --lr "$LR" --device cuda:0 \
     --save-every "$SAVE_EVERY" --log-every "$LOG_EVERY" --refresh-every "$REFRESH_EVERY" \
     --resume "$@" >> "$LOG_DIR/train.log" 2>&1 < /dev/null &
   echo $! > "$(pid_file trainer)"

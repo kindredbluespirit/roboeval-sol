@@ -195,6 +195,8 @@ PYTHONPATH=$PWD/src MUJOCO_GL=egl /home/user/unshared/robotics_root/RoboEval/.ve
   --cameras head front external left_wrist right_wrist --resolution 256
 
 # Wrapper flow (preferred): all settings are env-overridable, logs under runs/<name>/logs/
+# Defaults: 200 scripted episodes per policy/task, batch 4, lr 5e-5, save every 1000 steps,
+# EVAL_EPISODES=10, 4 seeds x 2 rollouts = 8 episodes/round (single task).
 scripts/run.sh generate --run runs/run1        # scripted stores -> data/stores/scripted
 scripts/run.sh up --run runs/run1 --rounds 100 # generate if needed + trainer + server + collector loop
 scripts/run.sh status --run runs/run1

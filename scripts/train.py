@@ -149,11 +149,11 @@ def main() -> int:
     p.add_argument("--norm-stats", type=Path, default=None,
                    help="norm_stats.json (default: <run>/norm_stats.json, computed if missing)")
     p.add_argument("--steps", type=int, default=1000, help="total optimizer steps")
-    p.add_argument("--batch-size", type=int, default=8)
+    p.add_argument("--batch-size", type=int, default=4)
     p.add_argument("--num-workers", type=int, default=0)
     p.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--lr", type=float, default=1e-4)
+    p.add_argument("--lr", type=float, default=5e-5)
     p.add_argument("--weight-decay", type=float, default=1e-10)
     p.add_argument("--max-grad-norm", type=float, default=10.0)
     p.add_argument("--awr-weighting", action="store_true",
@@ -164,7 +164,7 @@ def main() -> int:
     p.add_argument("--rollout-weight", type=float, default=1.0)
     p.add_argument("--load-vlm-weights", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--log-every", type=int, default=10)
-    p.add_argument("--save-every", type=int, default=100)
+    p.add_argument("--save-every", type=int, default=1000)
     p.add_argument("--refresh-every", type=int, default=20)
     p.add_argument("--resume", action="store_true")
     args = p.parse_args()
