@@ -81,7 +81,7 @@ class SmolVLMWithAdaRMSExpert(nn.Module):
             print(f"Loading  {model_id} weights ...")
             self.vlm = AutoModelForImageTextToText.from_pretrained(
                 model_id,
-                torch_dtype="bfloat16",
+                torch_dtype=torch.float32,
                 low_cpu_mem_usage=True,
             )
             config = self.vlm.config
@@ -110,6 +110,10 @@ class SmolVLMWithAdaRMSExpert(nn.Module):
                 )
             lm_expert_config.num_hidden_layers = num_expert_layers
         self.lm_expert = AutoModel.from_config(lm_expert_config)
+        # Keep the whole policy in float32: the new modules (expert projections, AdaRMS,
+        # value/Q heads) are created in the default dtype, so a bf16 VLM would mismatch.
+        self.vlm = self.vlm.to(dtype=torch.float32)
+        self.lm_expert = self.lm_expert.to(dtype=torch.float32)
         self.num_expert_layers = len(self.lm_expert.layers)
         self.self_attn_every_n_layers = self_attn_every_n_layers
 

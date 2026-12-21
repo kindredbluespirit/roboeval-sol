@@ -30,6 +30,9 @@ RoboEval-specific model/data/controller code.
 - `rl-roboeval`: branched from `smolvla-roboeval`; ports the RL algorithms
   (AWR/RECAP/PPO/GRPO, losses, batch utils, trainer) into `roboeval_sol.rl` and
   aligns them with the RoboEval continuous-`advantage` policy contract.
+- `data-training-pipeline`: branched from `rl-roboeval`; adds the rbe-store
+  data layer, scripted generation, simple value targets/GAE advantages,
+  normalisation, RECAP training CLI and parallel policy-server/collector scripts.
 - `main`: untouched seed commit only.
 
 ## Repositories and environments
@@ -38,6 +41,16 @@ RoboEval-specific model/data/controller code.
   - `src/roboeval_sol/sim/`: privileged scripted controllers ported from Ilia's
     `RoboEvalSolution` (`scripted_*.py`, registry `scripted.py`, `Retry` wrapper).
   - `src/roboeval_sol/policies/smolvla_roboeval/`: RoboEval-adapted SmolVLA policy.
+  - `src/roboeval_sol/data/`: numpy-only data layer: `store.py` (rbe_store_v1
+    episodes + JPEG blobs), `action_repr.py` (30-D state, delta<->cumulative
+    actions, numpy rotations), `normalize.py` (MEAN_STD stats), `targets.py`
+    (value-head targets/masks), `dataset.py` (weighted store dataset),
+    `advantages.py` (GAE-λ from recorded predictions), `tasks.py`.
+  - `src/roboeval_sol/training/`: `collate.py` (batch stacking, policy
+    config/checkpoint helpers; torch/lerobot, training venv only).
+  - `scripts/`: `generate_scripted_data.py`, `compute_norm_stats.py`,
+    `compute_advantages.py` (sim/numpy); `train.py`, `serve_policy.py`
+    (training venv); `collect_rollouts.py` (simulator venv, HTTP client).
   - `src/roboeval_sol/rl/`: RoboEval RL algorithms and utils ported from `lam`
     (`AWRAlgorithm`, `RECAPAlgorithm`, `PPOAlgorithm`, `GRPOAlgorithm`,
     `OnPolicyTrainer`, `batch`, `losses`, `advantages`). Self-contained: no
@@ -45,7 +58,8 @@ RoboEval-specific model/data/controller code.
     normalised `advantage` key directly; RECAP does not inject binary
     `advantage_conditioned` and AWR weighting is opt-in
     (`use_awr_weighting=False` by default).
-  - `tests/`: scripted-policy tests (18), SmolVLA-RoboEval tests (8), RL tests (10).
+  - `tests/`: scripted-policy tests (18), SmolVLA-RoboEval tests (8), RL tests
+    (10), data-pipeline tests (6).
 - `../lam`: generic LeRobot extension repo. The RoboEval policy was removed from
   it on branch `roboeval`. Generic `smolvla_lam` and its own RL scaffolds remain;
   `roboeval-sol` does not import or depend on it.
@@ -136,16 +150,30 @@ Larchenko's `RoboEvalSolution` / `PiModified` JAX model onto SmolVLA:
    - Oracle-gated DAgger / Ilia-style recovery branching can be added later if
      failures show a clear bottleneck. Ilia's recovery filters to only full-reward
      continuations and does not assume universal oracle recovery.
-3. **Current gaps before training can run:**
-   - No rollout recording / rbe-store writer, no score-reward/value-target/GAE
-     advantage pipeline, no dataset loader/dataloader, no training CLI.
-   - Policy has no `value()` / `value_loss()` hook yet (RECAP critic loss needs
-     either a separate critic or those hooks when `returns` are present).
+3. **Implemented simple Ilia-like pipeline (parallel training + inference):**
+   - Scripted data -> rbe stores (`generate_scripted_data.py`), MEAN_STD norm
+     stats, store dataset with action chunking (cumulative model representation),
+     task balancing and prioritized sampling `exp(clip(advantage))`.
+   - Scripted frames are BC-only (masked aux targets, fixed advantage +1.0);
+     rollout stores get value targets (success/completion/stage/togo/wm-vector)
+     and GAE-λ advantages from recorded head predictions
+     (`compute_advantages.py`/`data/advantages.py`; simple outcome reward
+     `r_t = Δ(0.7*success + 0.3*tp)`).
+   - `scripts/train.py` trains RECAP continuously, recomputes advantages and
+     refreshes the loader when new `rollouts/*/DONE` stores appear; saves
+     `policies/step_XXXXXX` + `policies/LATEST`.
+   - `scripts/serve_policy.py` (training venv, GPU) watches `LATEST` and serves
+     `/act` over local HTTP; `scripts/collect_rollouts.py` (sim venv) rolls out
+     the policy into a rollout store and writes `DONE`. Trainer and collector
+     run concurrently (GPU 0 trainer, GPU 1 server); no torch/lerobot in sim env.
+   - Policy backbone now casts the loaded VLM/expert to float32 so the pretrained
+     SmolVLM2 weights match the new fp32 heads/AdaRMS modules.
+4. **Still gaps / later improvements:**
+   - Public-demo conversion, Ilia-style score-linearised reward with score-weight
+     bootstrap/α baseline, policy `value()`/`value_loss()` hook (RECAP critic
+     loss currently disabled), `is_weight` aux-loss unbiasing, static-frame
+     reweighting, recovery/DAgger branching, dev-seed evaluation CLI.
    - `success_future_target` is collected in `_targets()` but unused by the loss.
-   - RL is aligned on continuous normalised `advantage` (singular); legacy
-     `advantages` raises a clear error and `advantage_conditioned` was removed.
-   - Fixed: `test_forward_losses_and_gradients` now passes a fixed flow `time`
-     inside the WM-flow window instead of flaking on a random draw.
 
 ## Useful commands
 
@@ -153,8 +181,25 @@ Larchenko's `RoboEvalSolution` / `PiModified` JAX model onto SmolVLA:
 # scripted tests (sim env has numpy/scipy/pytest)
 PYTHONPATH=$PWD/src /tmp/opencode/roboeval-sol-venv/bin/python -m pytest tests/test_scripted_policies.py -q
 
-# policy + RL tests (training env has torch/lerobot; no lam import needed)
-PYTHONPATH=$PWD/src ../lam/.venv/bin/python -m pytest tests/test_smolvla_roboeval.py tests/test_rl.py -q
+# policy + RL + data tests (training env has torch/lerobot; no lam import needed)
+PYTHONPATH=$PWD/src ../lam/.venv/bin/python -m pytest tests/test_smolvla_roboeval.py tests/test_rl.py tests/test_data_pipeline.py -q
+
+# scripted data generation (simulator env)
+PYTHONPATH=$PWD/src MUJOCO_GL=egl /home/user/unshared/robotics_root/RoboEval/.venv/bin/python \
+  scripts/generate_scripted_data.py --out data/stores/scripted --policies liftpot --episodes 4 \
+  --cameras head front external left_wrist right_wrist --resolution 256
+
+# trainer (GPU 0) / policy server (GPU 1) / collector (sim env) — run in parallel
+CUDA_VISIBLE_DEVICES=0 PYTHONPATH=$PWD/src ../lam/.venv/bin/python scripts/train.py \
+  --run runs/my_run --scripted-stores data/stores/scripted \
+  --rollout-dir runs/my_run/rollouts --steps 10000 --batch-size 4 --device cuda:0 --refresh-every 20
+CUDA_VISIBLE_DEVICES=1 PYTHONPATH=$PWD/src ../lam/.venv/bin/python scripts/serve_policy.py \
+  --run runs/my_run --port 8765 --device cuda:0
+MUJOCO_GL=egl PYTHONPATH=$PWD/src /home/user/unshared/robotics_root/RoboEval/.venv/bin/python \
+  scripts/collect_rollouts.py --server http://127.0.0.1:8765 \
+  --out runs/my_run/rollouts/round_0001 --families LiftPot --episodes-per-family 2 \
+  --rollouts-per-seed 2 --noise 0.01 --cameras head front external left_wrist right_wrist \
+  --resolution 256 --chunk-exec 5
 
 # headless scripted episode smoke run (uses RoboEval env + our controllers)
 PYTHONPATH=$PWD/src MUJOCO_GL=egl /home/user/unshared/robotics_root/RoboEval/.venv/bin/python \
