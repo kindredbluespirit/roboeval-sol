@@ -180,6 +180,111 @@ Larchenko's `RoboEvalSolution` / `PiModified` JAX model onto SmolVLA:
      reweighting, recovery/DAgger branching, dev-seed evaluation CLI.
    - `success_future_target` is collected in `_targets()` but unused by the loss.
 
+## LiftPot RL post-mortem + BC-first plan (2026-12-21)
+
+### Diagnosis of `runs/liftpot` and `runs/liftpot_v2`
+
+- **The liftpot runs did NOT do scripted-only BC first.** `scripts/run.sh up`
+  starts trainer + server + collector together. Rollout round 1 was collected
+  from untrained `step_000000`; `scripts/train.py` refreshes every 20 steps as
+  `rollouts/*/DONE` appears, so rollouts entered within minutes.
+- **Dataset was swamped (~91%) by old failed rollouts.** Source sampling mass in
+  `scripts/train.py::_build_dataset` + `RoboEvalDataset._compute_weights` is
+  proportional to frame count (`weight_scale = n_frames * weight`). LiftPot
+  scripted = 200 success episodes / 15,506 frames; 100 rollout rounds = 800
+  episodes / 157,196 frames with only **3 successes (0.4%)**. The pool grows
+  forever: no window, age decay, or success filter. Old step-0 rollouts stay
+  in training for the entire run.
+- **Rollout actions have a different scale.** Scripted env deltas ~0.011 mean
+  abs; early-policy rollouts ~0.10–0.15 (about 10x) and noisier. After
+  cumulative-chunk conversion + scripted MEAN_STD stats, they create huge
+  regression targets and dominate the loss.
+- **Even pure scripted fitting was weak.** Fixed scripted batch teacher-forced
+  action loss (loaded from checkpoints with `../lam/.venv/bin/python`,
+  CUDA_VISIBLE_DEVICES=0): 22.3 at step 0 -> 6.5 at step 10k -> 9.2 at step
+  30k after rollout contamination. `train_metrics.jsonl` training-average
+  action loss stayed ~30–45 for all 30k steps (first 3k avg 30.2, last 3k avg
+  42.7); grad norm ~120–160; `runs/liftpot/eval/step_030000`: 0/5 success,
+  mean tp 0.05; `runs/liftpot_v2/eval/step_030000`: 0/10 success, mean tp 0.25.
+  Average over all 100 rollout rounds: 3/800 success (v1), 10/800 (v2).
+- **Optimizer ignores the policy's configured schedule.** `RECAPAlgorithm` /
+  `RoboEvalRLAlgorithm` uses bare `AdamW(params, lr=args.lr, weight_decay=...)`
+  with default betas (0.9, 0.999) and constant lr 5e-5. The policy config's
+  `optimizer_betas=(0.9,0.95)`, warmup/cosine scheduler presets are unused.
+- Detailed inspection scripts are ephemeral (e.g. `/tmp/opencode/diag_liftpot.py`).
+  Training env: `../lam/.venv/bin/python` with `PYTHONPATH=$PWD/src`; GPUs 0/1
+  are idle A4500s; system `python3` lacks cv2.
+
+### What Ilia actually did (`/home/user/unshared/roboeval_root/ilia/RoboEvalSolution`)
+
+- Started from **π0.5 base weights** and did a large supervised **BC phase on the
+  96 GB public demos** (`configs/trainer.yaml`: final run 100k total steps,
+  batch 2816 on 8×B300, peak lr 1.36e-4; base `pi05_roboeval` config: batch 96,
+  peak lr 2.5e-5, betas 0.95/0.99, cosine + EMA, 100k steps). Then the flywheel
+  trims to 58k steps and mixes:
+  - demos as low-advantage behaviour (`demo_advantage=-1`, `demo_weight=0.5`);
+  - scripted full-reward successes only (advantage +1, actions only), newest
+    `scripted_window=8` generations, replenished every collector cycle;
+  - rollouts: only newest `pool_window=6` collects, prioritized advantage,
+    age decay 0.8 per 1000 steps; recovery runs newest 6.
+- Source mass is frames × sample_share (decay), so his huge demo corpus keeps a
+  real share. He did **not** feed step-0 rollouts in as a large share.
+- Our choice to drop incomplete 96 GB public demos and use full-reward scripted
+  data for BC is reasonable, but we have far less data (~15.5k frames/task) and
+  a randomly initialized SmolVLA action expert (only VLM weights loaded), so BC
+  needs a real budget and held-out quality gate.
+
+### Agreed direction: explicit BC stage then gated RL
+
+1. **Add a BC-only mode + gate.** Trainer option (`--bc-only` / rollout weight 0)
+   that never refreshes rollout stores during BC; `run.sh bc` or `up` waits for
+   a BC eval gate before starting the collector. Periodic held-out eval in the
+   BC loop; track best BC checkpoint by held-out success/tp (do not just serve
+   `LATEST`).
+2. **Diagnostic-first BC.**
+   - Smoke/overfit test on 16–32 scripted episodes for a few hundred steps
+     should drive action loss very low; validate model/loss/normalization
+     before long runs.
+   - Generate more scripted episodes (e.g. 500–1000 varied seeds; LiftPot 200
+     took ~338 s) and consider scripted augmentations like Ilia's state/velocity
+     dropout (`scripted_state_dropout_prob=0.45`,
+     `scripted_velocity_dropout_prob=0.8`).
+   - For scripted-only BC, fixed advantage +1 with random neutral masking
+     (`neutral_prob_at_zero=0.5`, `..._at_max=0.1`, so ~30% neutral at A=1) is
+     pure noise; keep advantage active/predictable or disable conditioning
+     during BC and enable for RL.
+   - Wire/choose optimizer schedule + betas deliberately (currently ignored);
+     consider batch size/accumulation that fit the two A4500s.
+3. **BC gate for LiftPot.** Look at held-out offline chunk error in
+   *unnormalized delta action units* per dim/arm/gripper plus closed-loop
+   held-out success/score/tp. Candidate gate: high closed-loop success (~70–80%+
+   with tp near 1.0); tune after seeing the BC learning curve.
+4. **Then RL, sanely.**
+   - Start collector from best BC checkpoint, not step 0.
+   - Keep scripted data as BC anchor in the mix; keep only a window of recent
+     rollouts with age decay and/or success bias initially.
+   - Log action loss separately per source (scripted vs rollout); recompute or
+     check normalization when rollouts enter; eval every round and keep best
+     checkpoint if RL degrades.
+   - Prefer adding threshold/rollback in `scripts/run.sh`/train pipeline so
+     `up` cannot regress the BC baseline.
+
+### Key files for this work
+
+- `scripts/train.py`: `_build_dataset` sources (`scripted_weight`,
+  `rollout_weight`), `_completed_rounds`, `refresh`, training loop.
+- `src/roboeval_sol/data/dataset.py`: `_compute_weights`,
+  `RoboEvalDataset.__getitem__`, `StoreSource`.
+- `src/roboeval_sol/rl/algorithms/recap/recap.py` + `algorithms/base.py`:
+  optimizer creation and loss (no scheduler).
+- `scripts/run.sh`: `do_up`, `do_train`, `do_loop`, `do_eval`; no BC gate yet.
+- `scripts/collect_rollouts.py` / `scripts/serve_policy.py`: rollout store
+  recording (env ee-delta actions) and serving.
+- `src/roboeval_sol/policies/smolvla_roboeval/configuration_smolvla_roboeval.py`:
+  advantage/neutral schedule, loss weights, optimizer/scheduler presets.
+- `src/roboeval_sol/data/action_repr.py` / `normalize.py`: cumulative chunk
+  conversion and MEAN_STD stats.
+
 ## Useful commands
 
 ```bash
