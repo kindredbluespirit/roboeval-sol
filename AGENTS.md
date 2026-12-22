@@ -2,9 +2,13 @@
 
 ## Working efficiently (minimize exploration tokens)
 
-- **AGENTS.md is the living state log: after every action/state change (upload/training
-  progress, checkpoints, eval results, decisions, next plan), update LIVE STATUS/NEXT
-  STEPS here and commit+push. Next sessions must rely on this file, not re-explore.**
+- **AGENTS.md is the shared state manager across sessions.** Start by reading LIVE
+  STATUS/NEXT STEPS and checking any background pids/logs/commands it names. After every
+  action/state change (launch/stop/finish of uploads/training, checkpoint, eval result,
+  decision, next plan), update LIVE STATUS/NEXT STEPS here and commit+push. Never duplicate
+  or kill another session's named job unless the user asks; record enough (path, pid file,
+  log, command, status/outcome) that a different session can resume safely. Next sessions
+  rely on this file, not re-exploration or conversation memory.
 - Read this LIVE STATUS first; trust recorded findings. Do **not** re-explore the repo,
   old runs, or file layouts for simple tasks — only inspect what the current task needs.
 - Use targeted commands (`rg -n`, `sed -n 'A,Bp'`, `head/tail`, small Python summaries)
