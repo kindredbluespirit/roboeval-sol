@@ -1,0 +1,16 @@
+[Unit]
+Description=RoboEval held-out evaluation (%i)
+Documentation=file://@REPO_ROOT@/docs/RUNBOOK.md
+After=network-online.target roboeval-server@%i.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=@REPO_ROOT@
+Environment=PYTHONPATH=@REPO_ROOT@/src
+Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=@RUNS_DIR@/%i/ops/collector.env
+ExecStart=@OPS_PY@ -m roboeval_sol.ops eval --run %i
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=roboeval-eval-%i

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
 
+from roboeval_sol.ops import cli as ops_cli
 from roboeval_sol.ops.config import (
     ConfigError,
     config_to_dict,
@@ -18,6 +20,14 @@ from roboeval_sol.ops.config import (
     write_resolved_config,
 )
 from roboeval_sol.ops.provenance import load_manifest, write_manifest
+from roboeval_sol.ops.systemd import (
+    Controller,
+    context_for,
+    render_run_env,
+    render_unit_files,
+    unit_name,
+    write_run_env,
+)
 from roboeval_sol.ops.tracking import Tracker, flatten_eval_summary
 
 
@@ -194,6 +204,172 @@ def test_flatten_eval_summary():
     assert metrics["eval/LiftPot/success"] == pytest.approx(0.5)
     assert metrics["eval/all/score"] == pytest.approx(0.5)
     assert metrics["eval/LiftPot/episodes"] == 2.0
+
+
+def test_systemd_render_and_env(tmp_path):
+    (tmp_path / "configs" / "runs").mkdir(parents=True)
+    cfg = resolve_config(root=tmp_path, run="svc", environ={})
+    ctx = context_for(cfg)
+    template_dir = Path(__file__).resolve().parents[1] / "ops" / "systemd"
+    units = render_unit_files(ctx, template_dir=template_dir)
+    for placeholder in ("@REPO_ROOT@", "@TRAIN_PY@", "@SIM_PY@", "@OPS_PY@", "@RUNS_DIR@"):
+        for content in units.values():
+            assert placeholder not in content
+    assert "roboeval_sol.ops role trainer --run %i" in units["roboeval-trainer@.service"]
+    assert str(tmp_path) in units["roboeval-trainer@.service"]
+    assert "@OPS_PY@" not in units["roboeval-eval@.service"]
+    assert cfg.ops_py.as_posix() in units["roboeval-mlflow.service"]
+    envs = render_run_env(cfg)
+    assert "RBE_OVERRIDES_FILE" in envs["trainer"]
+    assert "CUDA_VISIBLE_DEVICES=0" in envs["trainer"]
+    assert "CUDA_VISIBLE_DEVICES=1" in envs["server"]
+    assert "MUJOCO_GL=egl" in envs["collector"]
+    files = write_run_env(cfg, overrides={"collect": {"workers": 2}})
+    assert files["trainer"].exists()
+    ov = json.loads((cfg.run_dir / "ops" / "overrides.json").read_text())
+    assert ov["collect"]["workers"] == 2
+    assert unit_name("trainer", "svc") == "roboeval-trainer@svc.service"
+
+
+def test_prepare_run_persists_effective_config_for_roles(tmp_path, monkeypatch):
+    monkeypatch.setattr(ops_cli, "ROOT", tmp_path)
+    cfg = resolve_config(
+        root=tmp_path,
+        run="rolecheck",
+        task="LiftPot",
+        environ={
+            "RESUME_FROM": "runs/base/policies/step_050000",
+            "BC_STEPS": "90000",
+            "BC_DECAY_STEPS": "0",
+            "LR": "5e-6",
+            "BC_ONLY": "1",
+        },
+    )
+    ops_cli._prepare_run(cfg)
+    ov_path = cfg.run_dir / "ops" / "overrides.json"
+    assert ov_path.exists()
+    # A role process only sees RBE_OVERRIDES_FILE + run name; reproduce that.
+    role_cfg = resolve_config(
+        root=tmp_path,
+        run="rolecheck",
+        environ={"RBE_OVERRIDES_FILE": str(ov_path)},
+    )
+    assert role_cfg.train.bc_only is True
+    assert role_cfg.train.resume_from == "runs/base/policies/step_050000"
+    assert role_cfg.train.resolved_bc_steps == 90000
+    assert role_cfg.train.resolved_bc_decay_steps == 0
+    assert role_cfg.train.lr == pytest.approx(5e-6)
+    assert role_cfg.stores == cfg.stores
+
+    # A later CLI command with no env vars reuses the persisted run config.
+    from types import SimpleNamespace
+
+    ns = SimpleNamespace(
+        command="eval", run="rolecheck", task=None, config=None, rounds=None,
+        sleep=None, steps=None, episodes=None, no_mlflow=False,
+    )
+    later = ops_cli._resolve(ns)
+    assert later.train.bc_only is True
+    assert later.train.resume_from == "runs/base/policies/step_050000"
+    assert later.train.resolved_bc_decay_steps == 0
+
+
+def test_build_train_argv_bc_finetune(tmp_path):
+    cfg = resolve_config(
+        root=tmp_path,
+        run="liftpot_bc_2k",
+        task="LiftPot",
+        environ={
+            "RESUME_FROM": "runs/liftpot_bc/policies/step_050000",
+            "BC_STEPS": "90000",
+            "BC_DECAY_STEPS": "0",
+            "LR": "5e-6",
+            "BC_ONLY": "1",
+        },
+    )
+    argv = ops_cli.build_train_argv(cfg)
+    assert "--bc-only" in argv
+    assert argv[argv.index("--steps") + 1] == "90000"
+    assert argv[argv.index("--decay-steps") + 1] == "0"
+    assert float(argv[argv.index("--lr") + 1]) == pytest.approx(5e-6)
+    assert argv[argv.index("--resume-from") + 1] == "runs/liftpot_bc/policies/step_050000"
+    assert "--resume" in argv
+    assert argv[argv.index("--scripted-stores") + 1] == str(cfg.stores)
+    assert "--config-snapshot" in argv and "--manifest" in argv
+
+
+def test_compute_gate_thresholds():
+    summary = {
+        "episodes": [
+            {"family": "LiftPot", "success": True, "tp": 1.0, "score": 1.0},
+            {"family": "LiftPot", "success": True, "tp": 1.0, "score": 0.9},
+            {"family": "LiftPot", "success": False, "tp": 0.5, "score": 0.2},
+            {"family": "LiftPot", "success": False, "tp": 0.25, "score": 0.1},
+        ]
+    }
+    g = ops_cli.compute_gate(summary, success_thr=0.5, tp_thr=0.6)
+    assert g["success"] == pytest.approx(0.5)
+    assert g["tp"] == pytest.approx(0.6875)
+    assert g["passed"] is True
+    g2 = ops_cli.compute_gate(summary, success_thr=0.7, tp_thr=0.9)
+    assert g2["passed"] is False
+
+
+def test_controller_dry_run_records_commands():
+    calls = []
+
+    def runner(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    ctl = Controller(runner=runner)
+    ctl.start("roboeval-trainer@x.service")
+    ctl.stop("roboeval-trainer@x.service")
+    ctl.daemon_reload()
+    assert calls[0][:3] == ["systemctl", "--user", "start"]
+    assert calls[2][:3] == ["systemctl", "--user", "daemon-reload"]
+
+
+def test_cli_up_and_bc_dry_run(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ops_cli, "ROOT", tmp_path)
+    monkeypatch.chdir(tmp_path)
+    rc = ops_cli.main(["up", "--run", "dryrun1", "--dry-run", "--generate"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "dry-run" in out
+    assert "roboeval-trainer@dryrun1.service" in out
+    assert not (tmp_path / "runs").exists()
+
+    rc = ops_cli.main(
+        [
+            "bc",
+            "--run",
+            "dryrun2",
+            "--task",
+            "LiftPot",
+            "--steps",
+            "90000",
+            "--dry-run",
+        ]
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "bc_only=True steps=90000" in out
+    assert "roboeval-trainer@dryrun2.service" in out
+    assert not (tmp_path / "runs").exists()
+
+
+def test_cli_init_writes_config(tmp_path, monkeypatch):
+    monkeypatch.setattr(ops_cli, "ROOT", tmp_path)
+    monkeypatch.chdir(tmp_path)
+    assert ops_cli.main(["init", "--run", "fresh"]) == 0
+    path = tmp_path / "configs" / "runs" / "fresh.toml"
+    assert path.exists()
+    data = load_config_file(path)
+    assert data["train"]["steps"] == 30000
+    assert data["gate"]["success"] == pytest.approx(0.70)
+    assert data["paths"]["ops_py"] == ""
+    assert ops_cli.main(["init", "--run", "fresh"]) == 1
 
 
 def test_tracker_logs_to_sqlite(tmp_path):

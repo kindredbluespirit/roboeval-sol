@@ -1,0 +1,14 @@
+[Unit]
+Description=RoboEval optional Hugging Face bucket backup/publish (%i)
+Documentation=file://@REPO_ROOT@/docs/RUNBOOK.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=@REPO_ROOT@
+Environment=PYTHONPATH=@REPO_ROOT@/src
+EnvironmentFile=@RUNS_DIR@/%i/ops/trainer.env
+ExecStart=@TRAIN_PY@ -m roboeval_sol.ops hf-backup --run %i
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=roboeval-hf-sync-%i

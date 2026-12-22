@@ -1,0 +1,27 @@
+[Unit]
+Description=RoboEval rollout collector (%i)
+Documentation=file://@REPO_ROOT@/docs/RUNBOOK.md
+After=network-online.target roboeval-server@%i.service
+Wants=roboeval-server@%i.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=@REPO_ROOT@
+Environment=PYTHONPATH=@REPO_ROOT@/src
+Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID
+Environment=PYTHONUNBUFFERED=1
+Environment=MUJOCO_GL=egl
+EnvironmentFile=@RUNS_DIR@/%i/ops/collector.env
+ExecStart=@SIM_PY@ -m roboeval_sol.ops role collector --run %i
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+KillSignal=SIGTERM
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=roboeval-collector-%i
+
+[Install]
+WantedBy=default.target

@@ -38,10 +38,19 @@ dirs.
 - Local ops venv: `.venv-ops` (gitignored; mlflow + pytest). Tests:
   `PYTHONPATH=$PWD/src .venv-ops/bin/python -m pytest tests/test_ops_config.py -q`
   -> 11 passed (includes real MLflow SQLite run resume).
-- **Phase 2 next:** port ops CLI + systemd units from `workstation-prod` selectively
-  (distinct test unit names/run/port; dry-run/CPU validation until BC finishes), add
-  `configs/runs/*.toml`, keep legacy `scripts/run.sh` path working; then GPU/systemd
-  smoke on a disposable run once GPUs are free.
+- **Phase 2 DONE (CPU-only):** `roboeval_sol.ops.cli` + `systemd.py` +
+  `ops/systemd/*` templates ported and adapted: new `bc` and `gate` commands,
+  `up` refuses RL without passing `bc_gate.json` unless `REQUIRE_BC_GATE=0`,
+  trainer argv includes current beta/warmup/decay/resume-from/BC flags, `ops_py`
+  path added for MLflow/eval units, persisted effective config in
+  `<run>/ops/overrides.json` auto-loaded by later CLI commands, docs in
+  `docs/RUNBOOK_OPS.md`, wrapper `scripts/run_prod.sh` (legacy `scripts/run.sh`
+  untouched). `gc`/`hf` remain; store `validate` + parallel collector not ported.
+  Tests: ops 18 pass + existing 26 pass; dry-run CLI confirmed.
+- **Next:** GPU/systemd smoke on disposable run (`ops_smoke`, tiny data/port,
+  distinct run dir) once BC completes/GPUs free; then optimizer/RNG checkpoint
+  fidelity + DataLoader throughput (`num_workers`) profiling; cutover by merging
+  into `data-training-pipeline` without disturbing live runs.
 
 ## LIVE STATUS / NEXT STEPS — primary checkout `data-training-pipeline` (2026-12-21 22:05 EST)
 

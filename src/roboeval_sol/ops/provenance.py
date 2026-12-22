@@ -78,6 +78,7 @@ def build_manifest(cfg: Config) -> dict[str, Any]:
         "venvs": {
             "train_py": str(cfg.train_py),
             "sim_py": str(cfg.sim_py),
+            "ops_py": str(cfg.ops_py),
         },
         "packages": package_versions(),
         "config": config_to_dict(cfg),

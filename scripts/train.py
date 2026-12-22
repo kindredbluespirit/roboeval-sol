@@ -489,6 +489,8 @@ def main() -> int:
                 rate = round(new_steps / max(elapsed, 1e-9), 4)
                 line = {
                     "step": step,
+                    "new_steps": new_steps,
+                    "start_step": start_step,
                     "time": round(elapsed, 1),
                     **{k: round(float(v), 6) for k, v in losses.items()},
                     "grad_norm": round(float(stats.grad_norms.get("actor", 0.0)), 4),

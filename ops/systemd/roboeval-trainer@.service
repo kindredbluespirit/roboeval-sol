@@ -1,0 +1,25 @@
+[Unit]
+Description=RoboEval trainer (%i)
+Documentation=file://@REPO_ROOT@/docs/RUNBOOK.md
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=@REPO_ROOT@
+Environment=PYTHONPATH=@REPO_ROOT@/src
+Environment=CUDA_DEVICE_ORDER=PCI_BUS_ID
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=@RUNS_DIR@/%i/ops/trainer.env
+ExecStart=@TRAIN_PY@ -m roboeval_sol.ops role trainer --run %i
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=180
+KillSignal=SIGTERM
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=roboeval-trainer-%i
+
+[Install]
+WantedBy=default.target

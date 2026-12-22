@@ -169,6 +169,7 @@ class TrackingSection:
 class PathsSection:
     train_py: str = ""
     sim_py: str = ""
+    ops_py: str = ""
     runs_dir: str = ""
 
 
@@ -221,6 +222,10 @@ class Config:
         return Path(self.paths.sim_py)
 
     @property
+    def ops_py(self) -> Path:
+        return Path(self.paths.ops_py)
+
+    @property
     def logs_dir(self) -> Path:
         return self.run_dir / "logs"
 
@@ -255,6 +260,7 @@ def default_config(root: str | Path, environ: Mapping[str, str] | None = None) -
         paths=PathsSection(
             train_py=_default_train_py(root),
             sim_py=_default_sim_py(root),
+            ops_py=_default_ops_py(root),
             runs_dir=str(root / "runs"),
         ),
         hf=HfSection(
@@ -270,6 +276,16 @@ def _default_train_py(root: Path) -> str:
         if cand.exists():
             return str(cand)
     return str(root / ".venv" / "bin" / "python")
+
+
+def _default_ops_py(root: Path) -> str:
+    for cand in (
+        root / ".venv-ops" / "bin" / "python",
+        root / ".venv" / "bin" / "python",
+    ):
+        if cand.exists():
+            return str(cand)
+    return _default_train_py(root)
 
 
 def _default_sim_py(root: Path) -> str:
@@ -458,6 +474,7 @@ ENV_OVERRIDES: dict[str, tuple[str, str]] = {
     "MLFLOW_EXPERIMENT": ("tracking", "experiment"),
     "TRAIN_PY": ("paths", "train_py"),
     "SIM_PY": ("paths", "sim_py"),
+    "OPS_PY": ("paths", "ops_py"),
     "RBE_RUNS_DIR": ("paths", "runs_dir"),
     "RBE_BUCKET": ("hf", "bucket"),
     "BUCKET": ("hf", "bucket"),
@@ -637,6 +654,7 @@ def resolve_config(
     auto_empty = {
         ("paths", "train_py"),
         ("paths", "sim_py"),
+        ("paths", "ops_py"),
         ("paths", "runs_dir"),
         ("tracking", "backend_uri"),
         ("tracking", "artifact_root"),
