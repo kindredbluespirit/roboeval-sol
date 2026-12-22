@@ -21,13 +21,22 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-21 22:05 EST)
 
-**Archive cleanup is RUNNING in background; DO NOT start episode generation until it finishes.**
-- Script: `/tmp/opencode/run_archive_cleanup.sh` (pid in `/tmp/opencode/archive_cleanup.pid`);
-  log `runs/archive_cleanup.log`; sync log `/tmp/opencode/archive_sync.log`.
-- Uploading **381 GB / 6,362 files** to public HF bucket
-  `hf://buckets/kindredbluespirit/roboeval-sol-run/archive/...`; manifest at
-  `runs/_archive_stage/archive/_MANIFEST.json` (hardlink stage `runs/_archive_stage`).
-  Progress at 22:17: **130 GB / 2001 files** uploaded; slow (~5–17 MB/s), ETA hours.
+**TWO background jobs RUNNING — do not start duplicate copies.**
+- **Scripted data generation (THIS session, started 2026-12-21 23:02 EST)**:
+  wrapper `/tmp/opencode/run_generate_seeds1000.sh` (pid in `/tmp/opencode/gen_seeds1000.pid`,
+  `536147`), log `/tmp/opencode/gen_seeds1000.log`. Generates 1000 NEW LiftPot
+  scripted eps seeds 1000–1999 into `data/stores/tasks/liftpot/_extra_tmp`, checks
+  1000/1000 success, then moves store to
+  `data/stores/tasks/liftpot/liftpot_seeds1000` (summary ->
+  `data/stores/tasks/liftpot/summary_seeds1000.json`). Marker `GEN_SEEDS1000_DONE`
+  in log. ETA ~23:30 EST (~28 min; first episodes ~1.7 s each). Does NOT touch old
+  store, archive stage, or old run checkpoints.
+- **Archive cleanup (OTHER session, still running)**: wrapper
+  `/tmp/opencode/run_archive_cleanup.sh` (pid `/tmp/opencode/archive_cleanup.pid`),
+  log `runs/archive_cleanup.log`; uploads **381 GB / 6,362 files** to
+  `hf://buckets/kindredbluespirit/roboeval-sol-run/archive/...`; manifest
+  `runs/_archive_stage/archive/_MANIFEST.json`; progress at 23:00: ~136 GB /
+  3001 files; ETA hours. Do not delete/modify `runs/_archive_stage`.
 - When sync finishes the script auto-verifies every remote path + size against the
   manifest, then deletes local originals + stage and prints `ARCHIVE_VERIFIED_AND_CLEANED`.
   Nothing is deleted before verification.
@@ -50,19 +59,19 @@
 ### Next tasks after archive cleaning is verified
 
 1. **Generate 1000 NEW LiftPot scripted episodes** (seeds 1000–1999), keeping existing 1000:
-   write into a direct sibling store under `data/stores/tasks/liftpot/` so
-   `list_stores` finds both stores = 2000 episodes / ~155k frames:
-   ```bash
-   PYTHONPATH=$PWD/src MUJOCO_GL=egl /home/user/unshared/robotics_root/RoboEval/.venv/bin/python \
-     scripts/generate_scripted_data.py --out data/stores/tasks/liftpot/_extra_tmp \
-     --policies liftpot --episodes 1000 --seed0 1000 \
-     --cameras head front external left_wrist right_wrist --resolution 256
-   mv data/stores/tasks/liftpot/_extra_tmp/liftpot data/stores/tasks/liftpot/liftpot_seeds1000
-   rmdir data/stores/tasks/liftpot/_extra_tmp
-   ```
-   (~28 min; verify 1000/1000 success in `summary.json`). Do NOT `--force` overwrite existing.
+   RUNNING via `/tmp/opencode/run_generate_seeds1000.sh` (see above; expected output
+   `data/stores/tasks/liftpot/liftpot_seeds1000`; verify `GEN_SEEDS1000_DONE` and
+   `summary_seeds1000.json` 1000/1000 success). `list_stores` on
+   `data/stores/tasks/liftpot` discovers both sibling stores = 2000 episodes /
+   ~155k frames.
 2. **Fine-tune current policy on combined 2000 eps / ~155k frames**, new run dir, resuming
-   from the learned checkpoint (never vanilla SmolVLM2):
+   from the learned checkpoint (never vanilla SmolVLM2). Verified in code: both sibling
+   stores are auto-discovered by `list_stores`; on `--resume-from`, norm stats load
+   from the old checkpoint (not recomputed), so resume is compatible. Launch:
+   `RESUME_FROM=runs/liftpot_bc/policies/step_050000 LR=5e-6 BC_DECAY_STEPS=0
+   BC_STEPS=90000 TRAIN_STEPS=90000 SAVE_EVERY=1000 scripts/run.sh bc --task LiftPot
+   --run runs/liftpot_bc_2k` (absolute steps 50k->90k = 40k new steps ~1 epoch,
+   ~2.5+ h; checkpoints ~1.9 GB each -> ~76 GB; 890 GB free). Old command generic form:
    ```bash
    RESUME_FROM=runs/liftpot_bc/policies/step_050000 \
    LR=5e-6 BC_DECAY_STEPS=0 BC_STEPS=90000 TRAIN_STEPS=90000 SAVE_EVERY=1000 \
