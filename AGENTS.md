@@ -34,7 +34,9 @@ GPU 1/port 8765 serving `runs/liftpot_bc_2k_e2` `step_130000` (pid 594944).
   `TRAIN_STEPS` > 130000 and LR schedule explicitly (e.g. `DECAY_STEPS=0 LR=5e-6` or
   matching horizon); (2) rollout source mass is frames×weight, so default
   `ROLLOUT_WEIGHT=1` gives rollouts only ~3–4% of samples vs ~155k scripted frames
-  (raise `ROLLOUT_WEIGHT` ~10–15 or lower `scripted_weight`); (3) `compute_advantages`
+  (raise `ROLLOUT_WEIGHT` ~10–15 or lower `scripted_weight`); `run.sh` now
+  wires `SCRIPTED_WEIGHT`/`ROLLOUT_WEIGHT` env into `train.py` (still no extra-arg
+  passthrough through `up`); (3) `compute_advantages`
   value baseline uses `pred_success`/`pred_stage` heads that BC never trained
   (`episode_value_summary` returns None for scripted stores -> all aux losses 0.0);
   heads start training on rollout targets but round-1 advantages have random
