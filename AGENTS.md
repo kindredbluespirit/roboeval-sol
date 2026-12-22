@@ -23,6 +23,29 @@
 
 **No training/generation/archive jobs running.** GPU 0 free; policy server on
 GPU 1/port 8765 serving `runs/liftpot_bc_2k_e2` `step_130000` (pid 594944).
+- **RL seed run scaffolded (2026-12-22 ~18:50 EST): `runs/liftpot_rl_130k`** — clean
+  RL run dir seeded from the 0.85 checkpoint: `policies/step_130000` (hardlink copy
+  of `runs/liftpot_bc_2k_e2/policies/step_130000`; stable on disk while BC run keeps
+  its checkpoints), `policies/LATEST=step_130000`, `bc_gate.json` (passed, checkpoint
+  matches LATEST), `eval/step_130000_n20` reference summary, empty `rollouts/`,
+  `logs/`. Original `runs/liftpot_bc_2k_e2` left untouched.
+- **RL launch gotchas found (not yet patched):** (1) `up` resumes at absolute step
+  130000 but default `TRAIN_STEPS=30000` -> trainer exits "nothing to do"; set
+  `TRAIN_STEPS` > 130000 and LR schedule explicitly (e.g. `DECAY_STEPS=0 LR=5e-6` or
+  matching horizon); (2) rollout source mass is frames×weight, so default
+  `ROLLOUT_WEIGHT=1` gives rollouts only ~3–4% of samples vs ~155k scripted frames
+  (raise `ROLLOUT_WEIGHT` ~10–15 or lower `scripted_weight`); (3) `compute_advantages`
+  value baseline uses `pred_success`/`pred_stage` heads that BC never trained
+  (`episode_value_summary` returns None for scripted stores -> all aux losses 0.0);
+  heads start training on rollout targets but round-1 advantages have random
+  baselines; (4) RECAP in `train.py` is advantage-conditioned FM + exp(A)
+  prioritized sampling (`use_awr_weighting=False`, `critic_loss_coef=0.0`), and `up`
+  does not forward extra train args (`--awr-weighting` unreachable via `up`);
+  (5) old server on port 8765 must be stopped (or different PORT) before starting
+  the new run's server. New-run launch (once decided): `RESUME_FROM=runs/liftpot_bc_2k_e2/policies/step_130000
+  TRAIN_STEPS=<end> DECAY_STEPS=<...> LR=<...> ROLLOUT_WEIGHT=<...>
+  scripts/run.sh up --task LiftPot --run runs/liftpot_rl_130k --rounds N`
+  (or omit RESUME_FROM and let `--resume` pick the seeded LATEST).
 - **Scripted generation DONE**: 1000/1000 success (29.2 min); store
   `data/stores/tasks/liftpot/liftpot_seeds1000` in place (summary
   `summary_seeds1000.json`); `liftpot_bc_2k` sees both sibling stores (~155k frames).
