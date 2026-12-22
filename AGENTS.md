@@ -37,8 +37,12 @@
 - **BC epoch-2 finetune DONE**: `runs/liftpot_bc_2k_e2` resumed from
   `runs/liftpot_bc_2k/policies/step_090000`, finished **step 130,000** (40k new
   steps, 9,141 s, 4.38 steps/s, 2.54 h, final action_loss ~0.185);
-  `LATEST=step_130000`; server running on pid 594944 (port 8765). Not yet
-  evaluated (next: 20-seed eval/gate on step_130000).
+  `LATEST=step_130000`; server running on pid 594944 (port 8765).
+  **Eval step_130000 (20 seeds 2000000-2000019, headless): success 17/20 = 0.850,
+  tp 0.925, score 0.868 — BC gate PASS** (`eval/step_130000_n20/summary.json`,
+  `bc_gate.json` passed). Only 3 failures (seeds 2000009/2000015/2000017),
+  all tp=0.5 at 200-step budget; success mean steps 92.
+  Loss 5k means 90-130k roughly flat/noisy ~0.32-0.35 (noisy). Gate unlocked for RL.
 - **Production ops staging branch `prod-ops-v2`** is in sibling worktree
   `../roboeval-sol-ops` (do not switch main checkout): Phases 1+2 CPU-only DONE
   (config/provenance/MLflow tracking; opt-in train.py flags; ops CLI + systemd
