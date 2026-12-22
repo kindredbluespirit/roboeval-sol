@@ -325,6 +325,26 @@ TRAIN_STEPS=45000 scripts/run.sh up --task LiftPot --run runs/liftpot_bc --round
 Note: `train.py --steps` is absolute total optimizer steps; RL resumes from the
 BC checkpoint, so set `TRAIN_STEPS` above the BC step count.
 
+### Current BC base checkpoint (2026-12-21)
+
+- **Use `runs/liftpot_bc` (LATEST = `step_050000`) as the base for all future
+  LiftPot BC/RL runs — do not start from a fresh vanilla run dir.**
+  `scripts/run.sh bc --run runs/liftpot_bc ...` and
+  `scripts/run.sh up --run runs/liftpot_bc ...` both resume from `LATEST`.
+- Path: `runs/liftpot_bc/policies/step_050000` (1000 scripted LiftPot episodes,
+  77,628 frames; BC loss plateaued ~0.40 between 30k and 50k).
+- Held-out 20-episode GUI test of `step_050000`: **12/20 success (60%)**, mean
+  tp 0.70, score 0.626 (seeds 2000000-2000019; summary under
+  `runs/liftpot_bc/eval/gui_20eps_2000000-2000019/summary.json`). The 10-episode
+  gate at `runs/liftpot_bc/eval/step_050000` was 4/10 (40%), tp 0.675, so
+  `bc_gate.json` is still FAIL for the 0.70/0.90 thresholds; revisit/retest the
+  gate before `up` or use explicit override when ready for RL.
+- Degraded 31k-45k checkpoints from an LR-restart mistake are quarantined in
+  `runs/liftpot_bc/policies_degraded_lrjump/`; do not use them.
+- Remaining BC loss did not improve after 30k; next levers if needed: more
+  scripted data (e.g. 2000 episodes), augmentation (state/velocity dropout),
+  or move to RL from `step_050000`.
+
 ### Key files for this work
 
 - `scripts/train.py`: `_build_dataset` sources (`scripted_weight`,
