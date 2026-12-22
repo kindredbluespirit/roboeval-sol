@@ -19,9 +19,10 @@
   below over rediscovering the pipeline.
 - Report the result/plan directly; keep intermediate tool output minimal.
 
-## LIVE STATUS / NEXT STEPS (2026-12-21 22:05 EST)
+## LIVE STATUS / NEXT STEPS (2026-12-22 ~11:35 EST)
 
-**Background jobs / state (updated 2026-12-22 00:50 EST).**
+**No training/generation/archive jobs running.** GPU 0 free; policy server on
+GPU 1/port 8765 serving `runs/liftpot_bc_2k_e2` `step_130000` (pid 594944).
 - **Scripted generation DONE**: 1000/1000 success (29.2 min); store
   `data/stores/tasks/liftpot/liftpot_seeds1000` in place (summary
   `summary_seeds1000.json`); `liftpot_bc_2k` sees both sibling stores (~155k frames).
@@ -73,33 +74,24 @@
 - If old data is ever needed, pull from the bucket `archive/` prefix (e.g.
   `hf buckets sync hf://buckets/kindredbluespirit/roboeval-sol-run/archive/runs/liftpot <dest>`).
 
-### Next tasks (archive cleanup is complete)
+### Next tasks (2k BC milestone complete)
 
-1. **Generate 1000 NEW LiftPot scripted episodes** — DONE (1000/1000 success,
-   `data/stores/tasks/liftpot/liftpot_seeds1000`; both sibling stores =
-   2000 episodes / ~155k frames).
-2. **Fine-tune current policy on combined 2000 eps / ~155k frames** — RUNNING
-   in `runs/liftpot_bc_2k` (see LIVE STATUS above), resuming
-   from the learned checkpoint (never vanilla SmolVLM2). Verified in code: both sibling
-   stores are auto-discovered by `list_stores`; on `--resume-from`, norm stats load
-   from the old checkpoint (not recomputed), so resume is compatible. Launch:
-   `RESUME_FROM=runs/liftpot_bc/policies/step_050000 LR=5e-6 BC_DECAY_STEPS=0
-   BC_STEPS=90000 TRAIN_STEPS=90000 SAVE_EVERY=1000 scripts/run.sh bc --task LiftPot
-   --run runs/liftpot_bc_2k` (absolute steps 50k->90k = 40k new steps ~1 epoch,
-   ~2.5+ h; checkpoints ~1.9 GB each -> ~76 GB; 890 GB free). Old command generic form:
-   ```bash
-   RESUME_FROM=runs/liftpot_bc/policies/step_050000 \
-   LR=5e-6 BC_DECAY_STEPS=0 BC_STEPS=90000 TRAIN_STEPS=90000 SAVE_EVERY=1000 \
-     scripts/run.sh bc --task LiftPot --run runs/liftpot_bc_2k
-   ```
-   `BC_STEPS`/`--steps` are absolute optimizer steps: checkpoint STEP=50000 -> target 90000 =
-   40k new steps (~1 epoch over 2000 eps, ~2.5+ h). Keep **constant low LR 5e-6**; a cosine
-   restart jump to ~4e-5 previously collapsed success 40% -> 0%. Monitor 10k-window loss
-   (needs ckpt >= ~70k in a fresh run) and held-out eval/GUI; extend if still improving.
-3. Evaluate with `scripts/run.sh gate` / GUI script, then RL later from the new checkpoint.
-   Current `runs/liftpot_bc/bc_gate.json` is FAILED for step_050000 (0.40 success / 0.675 tp
-   vs 0.70/0.90), so `up` needs a new gate or `REQUIRE_BC_GATE=0`.
-4. Code is auto-committed/pushed on branch `data-training-pipeline` (`f54cc23` latest).
+1. **Scripted 2k data** — DONE (1000 original + 1000 seeds 1000–1999 in sibling
+   store `liftpot_seeds1000`; both auto-discovered = 2000 eps / ~155k frames).
+2. **BC finetune** — DONE: `runs/liftpot_bc_2k` (50k→90k, 1 epoch on 2k) then
+   `runs/liftpot_bc_2k_e2` (90k→130k, 2nd epoch); `step_130000` = 0.850 success /
+   0.925 tp / 0.868 score, gate PASS, saved to HF (details above). Latest
+   commit on `data-training-pipeline`: `13765c1` (then this AGENTS update).
+3. **Immediate options**:
+   - Optional GUI visual check: `scripts/run.sh gui --task LiftPot --run runs/liftpot_bc_2k_e2 20`
+     (writes `runs/liftpot_bc_2k_e2/eval/gui_20eps_2000000-2000019/`).
+   - Next model step: RL via `scripts/run.sh up --task LiftPot --run runs/liftpot_bc_2k_e2 --rounds N`
+     (gate file already PASS; stop old server / new run considerations). Or one
+     more BC epoch only if desired (loss flat; data diversity/augmentation may be
+     better next lever).
+4. **Production ops staging (`prod-ops-v2` worktree)**: GPU now free, so next is
+   disposable GPU/systemd smoke (`ops_smoke` run/port), then optimizer/RNG
+   checkpoint fidelity + DataLoader `num_workers` profiling, then cutover merge.
 
 ## Hard constraints
 
@@ -130,31 +122,38 @@
   (π0.5/JAX, demos 3,060 eps / 411k frames across 30 variations, final 8x B300;
   do not adopt pi0.5). Our LiftPot scripted data generation: `generate_scripted_data.py`.
 
-## LiftPot BC milestone (current best policy)
+## LiftPot BC milestone (current best policy: `runs/liftpot_bc_2k_e2/policies/step_130000`)
 
 - `runs/liftpot_bc/policies/step_030000`: 40% success / tp 0.55 (10 eps); action loss ~0.42.
 - `runs/liftpot_bc/policies/step_050000`: **12/20 GUI success (60%), tp 0.70, score 0.626**
   (`eval/gui_20eps_2000000-2000019/summary.json`); 10-ep gate eval 4/10, tp 0.675.
-  Action loss plateau ~0.36–0.40; reached TP max ~1 epoch per 39k steps because 1000 eps
-  = 77,628 frames, batch 4.
-- Failure mode observed in GUI: reaches/grasps pot, **grasp hit-or-miss**; failures end
-  at 200-step budget with tp 0.25–0.5.
-- **All future LiftPot BC/RL runs must resume from step_050000 (or later), never vanilla.**
+- `runs/liftpot_bc_2k/policies/step_090000` (1 epoch on 2k eps): **14/20 = 0.700 success,
+  tp 0.775, score 0.718** (20 seeds 2000000-2000019, headless); gate FAIL on tp; 6 failures
+  at tp 0–0.5/budget.
+- `runs/liftpot_bc_2k_e2/policies/step_130000` (2 epochs on 2k): **17/20 = 0.850 success,
+  tp 0.925, score 0.868** — **BC gate PASS**; only 3 failures (seeds 2000009/2000015/2000017),
+  all tp=0.5/budget; success mean 92 steps. Loss flat/noisy ~0.32–0.35 across 90–130k, so
+  held-out eval was the real signal. User notes this matches Ilia's BC-only ~0.85 result.
+  **Backed up to HF** (bucket + model repo paths above).
+- Failure mode: reaches/grasps pot, **grasp hit-or-miss**; failures end at 200-step budget
+  with tp 0.25–0.5 (later checkpoints fail only at tp 0.5).
+- **All future LiftPot BC/RL runs must resume from step_130000 (or later), never vanilla.**
   Implemented `train.py --resume-from PATH` (overrides `--resume`) and `RESUME_FROM` env in
   `scripts/run.sh::do_train`.
 - **LR gotcha**: resuming with different `--decay-steps` recomputes cosine at the absolute
   step; 30k->45k jumped LR 2.5e-6 -> 4.3e-5 and collapsed eval to 0%. Use constant low LR
   (`BC_DECAY_STEPS=0 LR=5e-6`) or continuous identical schedule.
-- GUI eval script: `/tmp/opencode/run_policy_gui.py` (needs server `scripts/run.sh serve`,
-  `env -u MUJOCO_GL DISPLAY=:1 PYTHONPATH=$PWD/src <sim-python> ...`).
+- **GUI eval**: `scripts/run.sh gui --task LiftPot --run <run> [N]` (wraps
+  `scripts/eval_gui.py`; needs running server; DISPLAY default `:1`; `--no-gui`/`--seed0`/
+  `--tag` supported; writes `<run>/eval/gui_<N>eps_<seed0>-<last>/summary.json`).
 
 ## Pipeline implemented (commits `1db4fb7`, `f54cc23`)
 
 - `scripts/run.sh` commands: `generate`, `bc` (scripted-only + server, no collector), `gate`
   (held-out eval on LATEST, thresholds `BC_GATE_SUCCESS=0.70`/`BC_GATE_TP=0.90`, writes
   `$RUN/bc_gate.json`), `up` (RL trainer + server + collector; refuses without passing gate
-  for LATEST unless `REQUIRE_BC_GATE=0`), `eval`, `serve`, `collect`, `loop`, `status`,
-  `logs`, `down`, `hf ...`.
+  for LATEST unless `REQUIRE_BC_GATE=0`), `eval`, `gui` (MuJoCo GUI eval on current server),
+  `serve`, `collect`, `loop`, `status`, `logs`, `down`, `hf ...`.
 - `scripts/train.py --bc-only`; `--rollout-window 6`, `--rollout-decay 0.8` per
   `--rollout-decay-steps 1000` (state `<run>/rollout_first_step.json`); `[data] ... mix:`
   log; per-source metrics `policy_action_loss_scripted` / `_rollout`; scripted source sets
@@ -184,6 +183,8 @@
 scripts/run.sh generate --task LiftPot --run runs/<run> --force
 scripts/run.sh bc --task LiftPot --run runs/<run>          # BC-only trainer + server
 scripts/run.sh gate --task LiftPot --run runs/<run> [TAG]  # eval LATEST + gate json
+scripts/run.sh gui --task LiftPot --run runs/<run> [N]    # GUI eval on current server
+scripts/run.sh ef --task LiftPot --run runs/<run> eval [TAG]  # headless held-out eval
 scripts/run.sh up --task LiftPot --run runs/<run> --rounds 100
 scripts/run.sh status|logs|down --task LiftPot --run runs/<run>
 
