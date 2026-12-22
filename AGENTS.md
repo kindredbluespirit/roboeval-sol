@@ -43,6 +43,16 @@
   `bc_gate.json` passed). Only 3 failures (seeds 2000009/2000015/2000017),
   all tp=0.5 at 200-step budget; success mean steps 92.
   Loss 5k means 90-130k roughly flat/noisy ~0.32-0.35 (noisy). Gate unlocked for RL.
+  **Holy-grail checkpoint saved to HF & verified** (local+remote 4 files/types:
+  config.json, model.safetensors 1.955 GB, norm_stats.json, STEP):
+  - bucket `hf://buckets/kindredbluespirit/roboeval-sol-run/policies/liftpot_bc_2k_e2/step_130000`
+    + `.../LATEST`
+  - model repo `kindredbluespirit/roboeval-sol-smolvla/checkpoints/step_130000`
+    + `metrics/train_metrics.jsonl` + `evals/liftpot_bc_2k_e2/{bc_gate.json,step_130000_n20/summary.json}`.
+  - `scripts/run.sh gui [N]` added (`scripts/eval_gui.py`; writes
+    `$RUN/eval/gui_<N>eps_<seed0>-<last>/summary.json`, default DISPLAY=:1,
+    `--no-gui` headless); verified 1-ep headless success; `hf_sync.py` fixed to
+    use run basename for remote prefixes with absolute `--run` paths.
 - **Production ops staging branch `prod-ops-v2`** is in sibling worktree
   `../roboeval-sol-ops` (do not switch main checkout): Phases 1+2 CPU-only DONE
   (config/provenance/MLflow tracking; opt-in train.py flags; ops CLI + systemd
