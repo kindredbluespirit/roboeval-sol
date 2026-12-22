@@ -1,5 +1,17 @@
 # AGENTS.md — roboeval-sol
 
+## Working efficiently (minimize exploration tokens)
+
+- Read this LIVE STATUS first; trust recorded findings. Do **not** re-explore the repo,
+  old runs, or file layouts for simple tasks — only inspect what the current task needs.
+- Use targeted commands (`rg -n`, `sed -n 'A,Bp'`, `head/tail`, small Python summaries)
+  instead of dumping whole files, logs, or hundreds of metric lines.
+- Batch independent read-only checks in one shell call; avoid broad `find`/`du` over
+  `runs/` and never read old run logs unless debugging that run.
+- Prefer the existing wrapper (`scripts/run.sh ...`) and the commands already recorded
+  below over rediscovering the pipeline.
+- Report the result/plan directly; keep intermediate tool output minimal.
+
 ## LIVE STATUS / NEXT STEPS (2026-12-21 22:05 EST)
 
 **Archive cleanup is RUNNING in background; DO NOT start episode generation until it finishes.**
