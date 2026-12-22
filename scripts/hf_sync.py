@@ -123,6 +123,11 @@ def _run_dir(run: str) -> Path:
     return p if p.is_absolute() else ROOT / p
 
 
+def _run_label(run: str) -> str:
+    """Run name for remote bucket prefixes (never include local directories)."""
+    return Path(str(run).rstrip("/")).name
+
+
 def _latest_local_step(run_dir: Path) -> Path | None:
     pdir = run_dir / "policies"
     latest = pdir / "LATEST"
@@ -154,10 +159,11 @@ def push_policy(a) -> int:
     if (pushed / name).exists() and not a.force:
         log.info("policy %s already pushed (use --force to re-push)", name)
         return 0
-    remote = f"policies/{a.run}/{name}"
+    label = _run_label(a.run)
+    remote = f"policies/{label}/{name}"
     t0 = time.time()
     push_dir(a.bucket, ckpt, remote, exclude=[".pushed", "*.tmp", "LATEST"])
-    put_text(a.bucket, f"policies/{a.run}/LATEST", name + "\n")
+    put_text(a.bucket, f"policies/{label}/LATEST", name + "\n")
     (pushed / name).touch()
     log.info("pushed policy %s -> bucket %s in %.1fs", name, a.bucket, time.time() - t0)
     return 0
@@ -165,7 +171,8 @@ def push_policy(a) -> int:
 
 def pull_policy(a) -> int:
     run_dir = _run_dir(a.run)
-    latest = (get_text(a.bucket, f"policies/{a.run}/LATEST") or "").strip()
+    label = _run_label(a.run)
+    latest = (get_text(a.bucket, f"policies/{label}/LATEST") or "").strip()
     if not latest:
         log.info("no remote policy LATEST for run %s", a.run)
         return 0
@@ -176,7 +183,7 @@ def pull_policy(a) -> int:
         stage = pdir / (".staging_" + latest)
         shutil.rmtree(stage, ignore_errors=True)
         t0 = time.time()
-        pull_dir(a.bucket, f"policies/{a.run}/{latest}", stage)
+        pull_dir(a.bucket, f"policies/{label}/{latest}", stage)
         if not (stage / "config.json").exists():
             shutil.rmtree(stage, ignore_errors=True)
             raise SystemExit(f"pulled policy {latest} is incomplete")
@@ -195,6 +202,7 @@ def pull_policy(a) -> int:
 
 def push_rollouts(a) -> int:
     run_dir = _run_dir(a.run)
+    label = _run_label(a.run)
     rdir = run_dir / "rollouts"
     n = 0
     for done in sorted(rdir.glob("*/DONE")):
@@ -203,9 +211,9 @@ def push_rollouts(a) -> int:
             continue
         name = r.name
         t0 = time.time()
-        push_dir(a.bucket, r, f"rollouts/{a.run}/{name}",
+        push_dir(a.bucket, r, f"rollouts/{label}/{name}",
                  exclude=["DONE", ".pushed", ".staging*"])
-        put_text(a.bucket, f"rollouts/{a.run}/{name}/DONE", done.read_text())
+        put_text(a.bucket, f"rollouts/{label}/{name}/DONE", done.read_text())
         (r / ".pushed").touch()
         n += 1
         log.info("pushed rollout %s in %.1fs", name, time.time() - t0)
@@ -218,19 +226,20 @@ def pull_rollouts(a) -> int:
     run_dir = _run_dir(a.run)
     rdir = run_dir / "rollouts"
     rdir.mkdir(parents=True, exist_ok=True)
-    names = list_dir(a.bucket, f"rollouts/{a.run}")
+    label = _run_label(a.run)
+    names = list_dir(a.bucket, f"rollouts/{label}")
     n = 0
     for name in names:
         local = rdir / name
         if (local / "DONE").exists():
             continue
-        remote_done = get_text(a.bucket, f"rollouts/{a.run}/{name}/DONE")
+        remote_done = get_text(a.bucket, f"rollouts/{label}/{name}/DONE")
         if remote_done is None:
             continue
         stage = rdir / (".staging_" + name)
         shutil.rmtree(stage, ignore_errors=True)
         t0 = time.time()
-        pull_dir(a.bucket, f"rollouts/{a.run}/{name}", stage)
+        pull_dir(a.bucket, f"rollouts/{label}/{name}", stage)
         (stage / "DONE").write_text(remote_done)
         if local.exists():
             shutil.rmtree(local)
@@ -247,7 +256,7 @@ def push_scripted(a) -> int:
     if not stores.exists():
         raise SystemExit(f"stores not found: {stores}")
     t0 = time.time()
-    push_dir(a.bucket, stores, f"scripted/{a.run}", exclude=["*.tmp", "summary.json"])
+    push_dir(a.bucket, stores, f"scripted/{_run_label(a.run)}", exclude=["*.tmp", "summary.json"])
     log.info("pushed scripted stores %s in %.1fs", stores, time.time() - t0)
     return 0
 
@@ -260,7 +269,7 @@ def pull_scripted(a) -> int:
     stage = stores.parent / (".staging_" + stores.name)
     shutil.rmtree(stage, ignore_errors=True)
     t0 = time.time()
-    pull_dir(a.bucket, f"scripted/{a.run}", stage)
+    pull_dir(a.bucket, f"scripted/{_run_label(a.run)}", stage)
     if stores.exists():
         shutil.rmtree(stores)
     stage.rename(stores)
