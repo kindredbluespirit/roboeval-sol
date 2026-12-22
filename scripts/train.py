@@ -21,7 +21,9 @@ import os
 import argparse
 import json
 import logging
+import signal
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -42,6 +44,8 @@ from roboeval_sol.data.dataset import (  # noqa: E402
 )
 from roboeval_sol.data.normalize import NormStats, compute_norm_stats  # noqa: E402
 from roboeval_sol.data.store import StoreReader, list_stores  # noqa: E402
+from roboeval_sol.ops.config import flat_params  # noqa: E402
+from roboeval_sol.ops.tracking import Tracker  # noqa: E402
 from roboeval_sol.rl import RECAPAlgorithm, RECAPConfig  # noqa: E402
 from roboeval_sol.training.collate import (  # noqa: E402
     collate_items,
@@ -234,6 +238,14 @@ def main() -> int:
     p.add_argument("--resume", action="store_true")
     p.add_argument("--resume-from", type=Path, default=None,
                    help="explicit checkpoint directory to resume from (overrides --resume)")
+    p.add_argument("--config-snapshot", type=Path, default=None,
+                   help="resolved config TOML to log as tracking params")
+    p.add_argument("--manifest", type=Path, default=None,
+                   help="run manifest.json to log as a tracking artifact")
+    p.add_argument("--mlflow-uri", default=os.environ.get("MLFLOW_TRACKING_URI", ""))
+    p.add_argument("--mlflow-artifact-root", default=os.environ.get("MLFLOW_ARTIFACT_ROOT", ""))
+    p.add_argument("--mlflow-experiment", default=os.environ.get("RBE_MLFLOW_EXPERIMENT", "roboeval"))
+    p.add_argument("--no-tracking", action="store_true")
     args = p.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -317,6 +329,53 @@ def main() -> int:
     algo = RECAPAlgorithm(policy, algo_cfg)
     algo.optimization_step = start_step
 
+    # Optional experiment tracking: off by default so legacy scripted runs are
+    # unchanged; enabled by an explicit --mlflow-uri/MLFLOW_TRACKING_URI or
+    # RBE_TRACKING=1 (which falls back to the local SQLite store).
+    tracking_enabled = (not args.no_tracking) and (
+        bool(args.mlflow_uri)
+        or bool(os.environ.get("MLFLOW_TRACKING_URI"))
+        or os.environ.get("RBE_TRACKING", "").strip().lower() in ("1", "true", "yes", "on")
+    )
+    if tracking_enabled and not args.mlflow_uri:
+        args.mlflow_uri = f"sqlite:///{ROOT / 'var' / 'mlflow' / 'mlflow.db'}"
+    if tracking_enabled and not args.mlflow_artifact_root and not os.environ.get("MLFLOW_ARTIFACT_ROOT"):
+        args.mlflow_artifact_root = str(ROOT / "var" / "mlflow" / "artifacts")
+    tracker = Tracker(
+        args.run,
+        enabled=tracking_enabled,
+        backend_uri=args.mlflow_uri,
+        artifact_root=args.mlflow_artifact_root,
+        experiment=args.mlflow_experiment,
+    )
+    tracker.start(tags={
+        "role": "trainer",
+        "run_name": args.run.name,
+        "bc_only": str(bool(args.bc_only)),
+        "resume_from": str(args.resume_from or ""),
+    })
+    params: dict[str, str] = {}
+    if args.config_snapshot is not None and args.config_snapshot.exists():
+        try:
+            import tomllib
+
+            with args.config_snapshot.open("rb") as f:
+                params.update(flat_params(tomllib.load(f)))
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not read config snapshot %s: %s", args.config_snapshot, e)
+    if not params:
+        params.update(flat_params({"args": {
+            k: (str(v) if isinstance(v, Path) else v) for k, v in vars(args).items()
+        }}))
+    params.update({
+        "progress.start_step": str(start_step),
+        "progress.target_step": str(args.steps),
+        "progress.new_steps_planned": str(max(args.steps - start_step, 0)),
+    })
+    tracker.log_params(params)
+    if args.manifest is not None:
+        tracker.log_artifact(args.manifest)
+
     def refresh(step_now: int, tag: str) -> tuple[RoboEvalDataset, object]:
         if args.bc_only:
             rounds_now: list[Path] = []
@@ -363,61 +422,108 @@ def main() -> int:
         )
         log.info("%s", msg)
         print(msg, flush=True)
+        tracker.log_metrics(
+            {
+                "data/frames": len(dataset),
+                "data/stores": len(scripted_roots) + len(rounds_now),
+                "data/rounds": len(rounds_now),
+            },
+            step=step_now,
+        )
         return dataset, gen()
 
-    if args.bc_only:
-        print("[train] BC-only mode: scripted stores only; rollout refresh disabled", flush=True)
-    dataset, batch_iter = refresh(start_step, "data")
-    sig = _round_signature([] if args.bc_only else _completed_rounds(rollout_dir))
-    # make an initial checkpoint so a parallel collector can start immediately
-    if ckpt_before is None:
-        ckpt0 = save_checkpoint(policy, norm_stats, args.run / "policies" / "step_000000", step=0)
-        publish_latest(args.run, ckpt0)
-        log.info("saved initial checkpoint %s", ckpt0)
+    stop_event = threading.Event()
 
-    if start_step >= args.steps:
-        print(
-            f"[train] start_step={start_step} >= --steps={args.steps}: nothing to do",
-            flush=True,
-        )
-    t0 = time.time()
-    last_log_step = start_step
-    for step_idx in range(start_step, args.steps):
-        if (
-            not args.bc_only
-            and args.refresh_every > 0
-            and step_idx > start_step
-            and (step_idx - start_step) % args.refresh_every == 0
-        ):
-            rounds_now = _completed_rounds(rollout_dir)
-            new_sig = _round_signature(rounds_now)
-            if new_sig != sig:
-                sig = new_sig
-                dataset, batch_iter = refresh(step_idx, f"refresh@{step_idx}")
-        batch = next(batch_iter)
-        batch = _to_device(batch, device)
-        stats = algo.update(iter([batch]))
-        step = step_idx + 1
-        if args.log_every > 0 and (step % args.log_every == 0 or step == args.steps):
-            losses = stats.losses
-            line = {
-                "step": step,
-                "time": round(time.time() - t0, 1),
-                **{k: round(float(v), 6) for k, v in losses.items()},
-                "grad_norm": round(float(stats.grad_norms.get("actor", 0.0)), 4),
-            }
-            print(json.dumps(line), flush=True)
-            with metrics_path.open("a") as f:
-                f.write(json.dumps(line) + "\n")
-            last_log_step = step
-        if args.save_every > 0 and (step % args.save_every == 0 or step == args.steps):
+    def _handle_stop(_signum, _frame):
+        # Signal handlers must stay minimal; the loop logs and checkpoints.
+        stop_event.set()
+
+    signal.signal(signal.SIGTERM, _handle_stop)
+    signal.signal(signal.SIGINT, _handle_stop)
+
+    try:
+        if args.bc_only:
+            print("[train] BC-only mode: scripted stores only; rollout refresh disabled", flush=True)
+        dataset, batch_iter = refresh(start_step, "data")
+        sig = _round_signature([] if args.bc_only else _completed_rounds(rollout_dir))
+        # make an initial checkpoint so a parallel collector can start immediately
+        last_saved_step = start_step
+        if ckpt_before is None:
+            ckpt0 = save_checkpoint(policy, norm_stats, args.run / "policies" / "step_000000", step=0)
+            publish_latest(args.run, ckpt0)
+            log.info("saved initial checkpoint %s", ckpt0)
+            last_saved_step = 0
+
+        if start_step >= args.steps:
+            print(
+                f"[train] start_step={start_step} >= --steps={args.steps}: nothing to do",
+                flush=True,
+            )
+        t0 = time.time()
+        last_log_step = start_step
+        step_done = start_step
+        for step_idx in range(start_step, args.steps):
+            if stop_event.is_set():
+                log.info("stop requested at step %d", step_idx)
+                break
+            if (
+                not args.bc_only
+                and args.refresh_every > 0
+                and step_idx > start_step
+                and (step_idx - start_step) % args.refresh_every == 0
+            ):
+                rounds_now = _completed_rounds(rollout_dir)
+                new_sig = _round_signature(rounds_now)
+                if new_sig != sig:
+                    sig = new_sig
+                    dataset, batch_iter = refresh(step_idx, f"refresh@{step_idx}")
+            batch = next(batch_iter)
+            batch = _to_device(batch, device)
+            stats = algo.update(iter([batch]))
+            step = step_idx + 1
+            step_done = step
+            if args.log_every > 0 and (step % args.log_every == 0 or step == args.steps):
+                elapsed = time.time() - t0
+                losses = stats.losses
+                new_steps = step - start_step
+                rate = round(new_steps / max(elapsed, 1e-9), 4)
+                line = {
+                    "step": step,
+                    "time": round(elapsed, 1),
+                    **{k: round(float(v), 6) for k, v in losses.items()},
+                    "grad_norm": round(float(stats.grad_norms.get("actor", 0.0)), 4),
+                    "steps_per_s": rate,
+                }
+                print(json.dumps(line), flush=True)
+                with metrics_path.open("a") as f:
+                    f.write(json.dumps(line) + "\n")
+                tracker.log_metrics(
+                    {f"train/{k}": float(v) for k, v in losses.items()}
+                    | {
+                        "train/grad_norm": float(stats.grad_norms.get("actor", 0.0)),
+                        "train/steps_per_s": float(rate),
+                        "progress/new_steps": float(new_steps),
+                    },
+                    step=step,
+                )
+                last_log_step = step
+            if args.save_every > 0 and (step % args.save_every == 0 or step == args.steps):
+                ckpt = save_checkpoint(
+                    policy, norm_stats, args.run / "policies" / f"step_{step:06d}", step=step
+                )
+                publish_latest(args.run, ckpt)
+                last_saved_step = step
+                log.info("saved checkpoint %s", ckpt)
+        if step_done > 0 and step_done != last_saved_step:
             ckpt = save_checkpoint(
-                policy, norm_stats, args.run / "policies" / f"step_{step:06d}", step=step
+                policy, norm_stats, args.run / "policies" / f"step_{step_done:06d}", step=step_done
             )
             publish_latest(args.run, ckpt)
-            log.info("saved checkpoint %s", ckpt)
-    log.info("done: %d steps in %.1fs", args.steps, time.time() - t0)
-    return 0
+            log.info("saved final checkpoint %s", ckpt)
+        log.info("done: %d steps in %.1fs", step_done, time.time() - t0)
+        return 0
+    finally:
+        tracker.end()
 
 
 if __name__ == "__main__":

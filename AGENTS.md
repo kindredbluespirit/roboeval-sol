@@ -19,7 +19,31 @@
   below over rediscovering the pipeline.
 - Report the result/plan directly; keep intermediate tool output minimal.
 
-## LIVE STATUS / NEXT STEPS (2026-12-21 22:05 EST)
+## LIVE STATUS / NEXT STEPS — prod-ops-v2 worktree (2026-12-22)
+
+**This branch (`prod-ops-v2`) is checked out in sibling worktree `../roboeval-sol-ops`.**
+The primary checkout (`../roboeval-sol`, branch `data-training-pipeline`) is untouched
+and hosts the active `runs/liftpot_bc_2k` BC finetune + policy server; do NOT edit or
+switch branches in the primary checkout for ops work. This worktree has no `data/` or
+`runs/` (gitignored); point config paths at the primary checkout or use disposable smoke
+dirs.
+
+- **Phase 1 DONE:** `src/roboeval_sol/ops/{config,provenance,tracking}.py` ported and
+  adapted to current pipeline semantics (BC_STEPS/BC_ONLY/RESUME_FROM/BC_DECAY_STEPS/
+  decay sentinels, gate thresholds, rollout window/decay). `scripts/train.py` gains
+  opt-in tracking/provenance flags (`--mlflow-uri`, `--mlflow-artifact-root`,
+  `--mlflow-experiment`, `--config-snapshot`, `--manifest`, `--no-tracking`), logs
+  throughput (`train/steps_per_s`, `progress/new_steps`), and saves a final checkpoint
+  on SIGTERM/SIGINT. All tracking is off by default so legacy runs are unchanged.
+- Local ops venv: `.venv-ops` (gitignored; mlflow + pytest). Tests:
+  `PYTHONPATH=$PWD/src .venv-ops/bin/python -m pytest tests/test_ops_config.py -q`
+  -> 11 passed (includes real MLflow SQLite run resume).
+- **Phase 2 next:** port ops CLI + systemd units from `workstation-prod` selectively
+  (distinct test unit names/run/port; dry-run/CPU validation until BC finishes), add
+  `configs/runs/*.toml`, keep legacy `scripts/run.sh` path working; then GPU/systemd
+  smoke on a disposable run once GPUs are free.
+
+## LIVE STATUS / NEXT STEPS — primary checkout `data-training-pipeline` (2026-12-21 22:05 EST)
 
 **TWO background jobs RUNNING — do not start duplicate copies.**
 - **Scripted data generation (THIS session, started 2026-12-21 23:02 EST)**:
