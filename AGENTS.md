@@ -25,11 +25,15 @@
 - **Scripted generation DONE**: 1000/1000 success (29.2 min); store
   `data/stores/tasks/liftpot/liftpot_seeds1000` in place (summary
   `summary_seeds1000.json`); `liftpot_bc_2k` sees both sibling stores (~155k frames).
-- **BC finetune RUNNING**: `runs/liftpot_bc_2k` (pid 546566 trainer GPU 0,
-  pid 546573 server GPU 1/port 8765; started 23:49). At 00:55: step ~65,700/90,000
-  (~4.3 steps/s, ~1.5 h left; 40k new steps from step_050000 absolute). Constant
-  LR 5e-6, BC_DECAY_STEPS=0. Watchpoints: 10k-window loss after ~70k, GUI/gate
-  eval on GPU 1 checkpoints (use 20 seeds for checkpoint selection).
+- **BC finetune DONE**: `runs/liftpot_bc_2k` trainer finished step **90,000**
+  (~2.58 h, 9,277 s, ~4.3 steps/s); `LATEST=step_090000`. Server still running
+  on GPU 1/port 8765 (pid 546573); GPU 0 free. Action-loss 10k means:
+  50-60k 0.370, 60-70k 0.361, 70-80k 0.365, 80-90k 0.341.
+  Eval on step_090000 (20 seeds 2000000-2000019, headless):
+  success **14/20 = 0.700**, tp **0.775**, score **0.718**
+  (`eval/step_090000_n20/summary.json`), better than 50k baseline 12/20, 0.70, 0.626.
+  **Gate FAIL** (success 0.700 meets 0.70; tp 0.775 < 0.90) — `bc_gate.json` failed.
+  6 failures all hit 200-step budget with tp 0/0.25/0.5 (grasp/pre-lift failures).
 - **Production ops staging branch `prod-ops-v2`** is in sibling worktree
   `../roboeval-sol-ops` (do not switch main checkout): Phases 1+2 CPU-only DONE
   (config/provenance/MLflow tracking; opt-in train.py flags; ops CLI + systemd
