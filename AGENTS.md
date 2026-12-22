@@ -184,7 +184,7 @@ scripts/run.sh generate --task LiftPot --run runs/<run> --force
 scripts/run.sh bc --task LiftPot --run runs/<run>          # BC-only trainer + server
 scripts/run.sh gate --task LiftPot --run runs/<run> [TAG]  # eval LATEST + gate json
 scripts/run.sh gui --task LiftPot --run runs/<run> [N]    # GUI eval on current server
-scripts/run.sh ef --task LiftPot --run runs/<run> eval [TAG]  # headless held-out eval
+scripts/run.sh eval --task LiftPot --run runs/<run> [TAG] # headless held-out eval
 scripts/run.sh up --task LiftPot --run runs/<run> --rounds 100
 scripts/run.sh status|logs|down --task LiftPot --run runs/<run>
 
