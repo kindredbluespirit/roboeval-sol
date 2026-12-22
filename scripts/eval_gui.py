@@ -1,0 +1,175 @@
+"""Run learned policy episodes in the MuJoCo GUI (or headless with --no-gui)."""
+from __future__ import annotations
+
+import argparse
+import base64
+import json
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'src'))
+
+from roboeval_sol.data.store import encode_jpeg
+from roboeval_sol.data.tasks import TASK_TO_ID
+
+
+def _step_metrics(info: dict, family: str):
+    try:
+        from roboeval.challenge import results as res, scoring
+        raw = res.to_jsonable(info)
+        m = res.episode_metrics(raw, 0, 20)
+        return float(raw.get('subtask_progress', 0.0)), float(scoring.task_scores(family, m)['score'])
+    except Exception:
+        return float(info.get('subtask_progress', 0.0)), 0.0
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--server', default='http://127.0.0.1:8765')
+    ap.add_argument('--family', default='LiftPot')
+    ap.add_argument('--episodes', type=int, default=20)
+    ap.add_argument('--seed0', type=int, default=2000000)
+    ap.add_argument('--variation', default=None)
+    ap.add_argument('--resolution', type=int, default=256)
+    ap.add_argument('--chunk-exec', type=int, default=5)
+    ap.add_argument('--max-steps', type=int, default=0)
+    ap.add_argument('--out', type=Path, default=None,
+                    help='output directory for summary.json (default: runs/<family>/eval/gui_...)')
+    ap.add_argument('--tag', default=None, help='optional output tag when --out is omitted')
+    ap.add_argument('--no-gui', action='store_true')
+    ap.add_argument('--sleep', type=float, default=0.5)
+    args = ap.parse_args()
+
+    from roboeval.challenge import spec
+    from roboeval.challenge.submission import CameraSpec, Interface, make_env
+
+    family = args.family
+    variation = args.variation or spec.VARIATIONS[0]
+    cameras = ['head', 'front', 'external', 'left_wrist', 'right_wrist']
+    iface = Interface(
+        absolute=False,
+        ee=True,
+        control_frequency=spec.CONTROL_FREQUENCY,
+        proprioception=True,
+        cameras=tuple(
+            CameraSpec(name=c, resolution=(args.resolution, args.resolution), rgb=True, depth=False)
+            for c in cameras
+        ),
+    )
+    max_steps = spec.max_steps(family, spec.CONTROL_FREQUENCY)
+    if args.max_steps > 0:
+        max_steps = min(max_steps, args.max_steps)
+    env = make_env(family, variation, iface)
+    if not args.no_gui:
+        env.render_mode = 'human'
+    server = args.server.rstrip('/')
+    meta = json.loads(urllib.request.urlopen(server + '/health', timeout=30).read())
+    print(f"policy server checkpoint: {meta}", flush=True)
+
+    def act(payload):
+        req = urllib.request.Request(
+            server + '/act', data=json.dumps(payload).encode(), method='POST',
+            headers={'Content-Type': 'application/json'},
+        )
+        with urllib.request.urlopen(req, timeout=300) as r:
+            resp = json.loads(r.read())
+        if 'error' in resp:
+            raise RuntimeError(resp['error'])
+        return resp
+
+    n_success = 0
+    records = []
+    for i in range(args.episodes):
+        seed = args.seed0 + i
+        obs, info = env.reset(seed=seed)
+        if not args.no_gui:
+            env.render()
+            try:
+                import glfw
+                viewer = getattr(getattr(env, 'mujoco_renderer', None), 'viewer', None)
+                if viewer is not None and getattr(viewer, 'window', None):
+                    glfw.set_window_title(viewer.window, f'{family} learned policy ep {i+1}/{args.episodes} seed {seed}')
+            except Exception:
+                pass
+        pending = []
+        termination = 'budget'
+        t = 0
+        info_final = info
+        next_tick = time.perf_counter()
+        while t < max_steps:
+            if not pending:
+                images = {}
+                for c in cameras:
+                    img = np.asarray(obs[f'rgb_{c}'])
+                    images[c] = base64.b64encode(encode_jpeg(img, 95)).decode()
+                payload = {
+                    'proprio': np.asarray(obs['proprioception'], np.float32).tolist(),
+                    'grippers': np.asarray(obs['proprioception_grippers'], np.float32).tolist(),
+                    'images': images,
+                    'task_id': TASK_TO_ID[family],
+                    'episode_step': int(t),
+                }
+                resp = act(payload)
+                chunk = np.asarray(resp['actions_env'], np.float32)
+                n_exec = args.chunk_exec if args.chunk_exec > 0 else len(chunk)
+                pending = [chunk[k] for k in range(min(n_exec, len(chunk)))]
+            action = np.asarray(pending.pop(0), np.float32).copy()
+            action = np.clip(action, env.action_space.low, env.action_space.high)
+            obs, _, terminated, truncated, info_final = env.step(action)
+            t += 1
+            if not args.no_gui:
+                env.render()
+            next_tick += 1.0 / spec.CONTROL_FREQUENCY
+            delay = next_tick - time.perf_counter()
+            if delay > 0:
+                time.sleep(delay)
+            if env.success:
+                termination = 'success'
+                break
+            if terminated:
+                termination = 'fail'
+                break
+            if truncated:
+                termination = 'unhealthy'
+                break
+        success = termination == 'success' or bool(env.success)
+        n_success += int(success)
+        tp, score = _step_metrics(info_final, family)
+        rec = {
+            'family': family, 'seed': seed, 'variation': variation,
+            'termination': termination, 'steps': t, 'success': bool(success),
+            'tp': tp, 'score': score, 'checkpoint': meta.get('checkpoint'),
+        }
+        records.append(rec)
+        print(f"ep {i+1:2d}/{args.episodes} seed={seed} {termination:8s} steps={t:3d}/{max_steps} tp={tp:.2f} score={score:.3f}", flush=True)
+        if args.sleep > 0:
+            time.sleep(args.sleep)
+    summary = {
+        'episodes': records,
+        'num_episodes': len(records),
+        'success': n_success / max(len(records), 1),
+        'tp': sum(r['tp'] for r in records) / max(len(records), 1),
+        'score': sum(r['score'] for r in records) / max(len(records), 1),
+        'checkpoint': meta.get('checkpoint'),
+    }
+    print('SUMMARY', json.dumps({k: v for k, v in summary.items() if k != 'episodes'}), flush=True)
+    if args.out is not None:
+        out = args.out
+    else:
+        tag = args.tag or f"gui_{args.episodes}eps_{args.seed0}-{args.seed0 + args.episodes - 1}"
+        out = ROOT / 'runs' / family.lower() / 'eval' / tag
+    out.mkdir(parents=True, exist_ok=True)
+    (out / 'summary.json').write_text(json.dumps(summary, indent=1))
+    print(f"wrote {out / 'summary.json'}", flush=True)
+    if not args.no_gui:
+        time.sleep(1.0)
+    env.close()
+
+
+if __name__ == '__main__':
+    main()

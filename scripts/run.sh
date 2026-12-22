@@ -36,6 +36,8 @@ NOISE="${NOISE:-0.01}"
 CHUNK_EXEC="${CHUNK_EXEC:-5}"
 EVAL_EPISODES="${EVAL_EPISODES:-10}"
 EVAL_SEED_BASE="${EVAL_SEED_BASE:-2000000}"
+EVAL_GUI_EPISODES="${EVAL_GUI_EPISODES:-20}"
+EVAL_GUI_DISPLAY="${EVAL_GUI_DISPLAY:-:1}"
 BATCH_SIZE="${BATCH_SIZE:-4}"
 LR="${LR:-5e-5}"
 TRAIN_STEPS="${TRAIN_STEPS:-30000}"
@@ -86,6 +88,7 @@ export TASK
 export BC_STEPS BC_GATE_SUCCESS BC_GATE_TP REQUIRE_BC_GATE ROLLOUT_WINDOW ROLLOUT_DECAY ROLLOUT_DECAY_STEPS
 export BETA1 BETA2 WARMUP_STEPS DECAY_STEPS MIN_LR
 export SAVE_EVERY LOG_EVERY REFRESH_EVERY TRAIN_GPU SERVE_GPU LOOP_ROUNDS LOOP_SLEEP SERVER_URL
+export EVAL_GUI_EPISODES EVAL_GUI_DISPLAY
 export BUCKET SYNC_INTERVAL
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
 export TRAIN_PY SIM_PY PYTHONPATH="$ROOT/src"
@@ -150,6 +153,8 @@ Single-task BC -> gate -> RL flow:
 
 Eval a checkpoint while the server is running:
   scripts/run.sh eval --task LiftPot [TAG]
+  scripts/run.sh gui --task LiftPot --run runs/liftpot_bc_2k_e2 20
+  -> MuJoCo GUI eval on DISPLAY=$EVAL_GUI_DISPLAY; writes $RUN/eval/gui_<N>eps_<seed0>-<last>/summary.json
 
 Commands:
   generate [--force] [args]   generate scripted stores into \$STORES (default $STORES)
@@ -166,6 +171,10 @@ Commands:
                               server, collector loop (REQUIRE_BC_GATE=0 to bypass)
   eval [TAG] [extra collect args]
                               held-out policy eval on the current server (success/tp/score per family)
+  gui [N] [--seed0 S] [--tag TAG] [--no-gui] [extra eval_gui args]
+                              MuJoCo GUI policy eval on the current server for N episodes
+                              (default N=$EVAL_GUI_EPISODES, seeds from EVAL_SEED_BASE=$EVAL_SEED_BASE,
+                              display from EVAL_GUI_DISPLAY=$EVAL_GUI_DISPLAY; --no-gui runs headless)
   status                      show pids, latest checkpoint, server health, rollout count
   logs                        tail all logs
   down                        stop trainer, server, collector loop and sync daemons
@@ -183,6 +192,7 @@ Environment overrides (defaults):
   BETA1=$BETA1 BETA2=$BETA2 WARMUP_STEPS=$WARMUP_STEPS DECAY_STEPS=$DECAY_STEPS MIN_LR=$MIN_LR
   EPISODES=200 RESOLUTION=256 COLLECT_EPISODES=4 ROLLOUTS_PER_SEED=2
   NOISE=0.01 CHUNK_EXEC=5 EVAL_EPISODES=10 EVAL_SEED_BASE=2000000 CAMERAS="$CAMERAS"
+  EVAL_GUI_EPISODES=$EVAL_GUI_EPISODES EVAL_GUI_DISPLAY=$EVAL_GUI_DISPLAY EVAL_GUI_OUT=""
   TASK="" (e.g. TASK=LiftPot for a one-task run; see --task)
   FAMILIES="$FAMILIES"
   POLICIES="$POLICIES"
@@ -552,6 +562,43 @@ PY
   fi
 }
 
+do_gui() {
+  local -a args=("$@")
+  local episodes="$EVAL_GUI_EPISODES"
+  if [[ ${#args[@]} -gt 0 && "${args[0]}" =~ ^[0-9]+$ ]]; then
+    episodes="${args[0]}"; args=("${args[@]:1}")
+  fi
+  local seed0="$EVAL_SEED_BASE"
+  local i
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    if [[ "${args[$i]}" == "--seed0" && $((i + 1)) -lt ${#args[@]} ]]; then
+      seed0="${args[$((i + 1))]}"
+    elif [[ "${args[$i]}" == --seed0=* ]]; then
+      seed0="${args[$i]#*=}"
+    fi
+  done
+  local tag="gui_${episodes}eps_${seed0}-$((seed0 + episodes - 1))"
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    if [[ "${args[$i]}" == "--tag" && $((i + 1)) -lt ${#args[@]} ]]; then
+      tag="${args[$((i + 1))]}"
+    elif [[ "${args[$i]}" == --tag=* ]]; then
+      tag="${args[$i]#*=}"
+    fi
+  done
+  local out="${EVAL_GUI_OUT:-$RUN/eval/$tag}"
+  # Reload LATEST so /health reports the checkpoint actually evaluated.
+  SERVER_URL="$SERVER_URL" "$TRAIN_PY" -c \
+    "import os,urllib.request; req=urllib.request.Request(os.environ['SERVER_URL']+'/reload', data=b'{}', headers={'Content-Type':'application/json'}, method='POST'); urllib.request.urlopen(req, timeout=30).read()" \
+    >/dev/null 2>&1 || true
+  mkdir -p "$out"
+  echo "GUI eval: $episodes episode(s), seeds $seed0..$((seed0 + episodes - 1)) -> $out (display $EVAL_GUI_DISPLAY)"
+  env -u MUJOCO_GL DISPLAY="$EVAL_GUI_DISPLAY" PYTHONPATH="$ROOT/src" \
+    "$SIM_PY" "$ROOT/scripts/eval_gui.py" \
+    --server "$SERVER_URL" --out "$out" --family "${FAMILY_ARR[0]}" \
+    --episodes "$episodes" --seed0 "$seed0" --resolution "$RESOLUTION" \
+    --chunk-exec "$CHUNK_EXEC" "${args[@]}"
+}
+
 do_status() {
   echo "RUN=$RUN"
   for svc in trainer server collector sync_trainer sync_collector; do
@@ -703,6 +750,7 @@ case "$cmd" in
     collector_loop_body "$start" "$rounds" "$sleep_s" "${extra[@]}" ;;
   up) do_up "${ARGS[@]}" ;;
   eval) do_eval ;;
+  gui) do_gui "${ARGS[@]}" ;;
   status) do_status ;;
   logs) do_logs ;;
   down) do_down ;;
