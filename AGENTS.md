@@ -37,32 +37,20 @@
   `docs/RUNBOOK_OPS.md`; tests 18 ops + 26 existing pass). Next: disposable
   GPU/systemd smoke once BC ends; optimizer/RNG checkpoint fidelity + DataLoader
   `num_workers` profiling; then cutover merge.
-- **Archive cleanup (OTHER session, still running)**: wrapper
-  `/tmp/opencode/run_archive_cleanup.sh` (pid `/tmp/opencode/archive_cleanup.pid`),
-  log `runs/archive_cleanup.log`; uploads **381 GB / 6,362 files** to
-  `hf://buckets/kindredbluespirit/roboeval-sol-run/archive/...`; manifest
-  `runs/_archive_stage/archive/_MANIFEST.json`; progress at 23:00: ~136 GB /
-  3001 files; ETA hours. Do not delete/modify `runs/_archive_stage`.
-- When sync finishes the script auto-verifies every remote path + size against the
-  manifest, then deletes local originals + stage and prints `ARCHIVE_VERIFIED_AND_CLEANED`.
-  Nothing is deleted before verification.
-- Status check:
-  ```bash
-  tail -5 runs/archive_cleanup.log
-  hf buckets info kindredbluespirit/roboeval-sol-run
-  ps -p "$(cat /tmp/opencode/archive_cleanup.pid 2>/dev/null)"
-  ```
-- If upload dies before the marker: verify `runs/_archive_stage/archive` still exists,
-  rerun `hf buckets sync runs/_archive_stage/archive hf://buckets/kindredbluespirit/roboeval-sol-run/archive --format quiet`
-  then `python3 /tmp/opencode/verify_and_delete_archive.py` (never rerun
-  `build_archive_stage.py` while stage is needed).
-- Archiving/deleting: `runs/liftpot`, `runs/liftpot_v2`, `runs/run1`, `runs/packbox`,
-  `runs/liftpot_bc/policies_degraded_lrjump`, `.../eval_degraded_lrjump`,
-  `data/stores/scripted`, and all BC `policies/step_*` except `step_030000` & `step_050000`.
-- **Keep locally**: `runs/liftpot_bc/policies/step_030000`, `step_050000` (LATEST),
-  `runs/liftpot_bc/eval*`, metrics/logs, `data/stores/tasks/liftpot/liftpot` (1000 eps).
+- **Archive cleanup DONE (verified + deleted, 2026-12-22 ~02:45 EST)**:
+  `hf://buckets/kindredbluespirit/roboeval-sol-run/archive/...` has **381 GB /
+  6,363 files** matching `_MANIFEST.json` (6,362 entries + `_MANIFEST.json` itself,
+  checked separately; zero missing/size mismatches). Local originals + hardlink stage
+  deleted; `runs/liftpot`, `liftpot_v2`, `run1`, `packbox`, `data/stores/scripted`,
+  degraded BC checkpoints/evals and all BC checkpoints except `step_030000` & `step_050000`
+  are gone. Disk free ~**1.2 TB**. Log `runs/archive_cleanup.log` (the earlier MISMATCH
+  line was only the manifest's self-entry; manually finalized and verified).
+- Keep locally: `runs/liftpot_bc/policies/step_030000`, `step_050000` (LATEST),
+  `runs/liftpot_bc/eval*`, metrics/logs, both LiftPot scripted stores.
+- If old data is ever needed, pull from the bucket `archive/` prefix (e.g.
+  `hf buckets sync hf://buckets/kindredbluespirit/roboeval-sol-run/archive/runs/liftpot <dest>`).
 
-### Next tasks after archive cleaning is verified
+### Next tasks (archive cleanup is complete)
 
 1. **Generate 1000 NEW LiftPot scripted episodes** — DONE (1000/1000 success,
    `data/stores/tasks/liftpot/liftpot_seeds1000`; both sibling stores =
