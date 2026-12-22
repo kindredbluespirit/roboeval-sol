@@ -21,16 +21,22 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-21 22:05 EST)
 
-**TWO background jobs RUNNING — do not start duplicate copies.**
-- **Scripted data generation (THIS session, started 2026-12-21 23:02 EST)**:
-  wrapper `/tmp/opencode/run_generate_seeds1000.sh` (pid in `/tmp/opencode/gen_seeds1000.pid`,
-  `536147`), log `/tmp/opencode/gen_seeds1000.log`. Generates 1000 NEW LiftPot
-  scripted eps seeds 1000–1999 into `data/stores/tasks/liftpot/_extra_tmp`, checks
-  1000/1000 success, then moves store to
-  `data/stores/tasks/liftpot/liftpot_seeds1000` (summary ->
-  `data/stores/tasks/liftpot/summary_seeds1000.json`). Marker `GEN_SEEDS1000_DONE`
-  in log. ETA ~23:30 EST (~28 min; first episodes ~1.7 s each). Does NOT touch old
-  store, archive stage, or old run checkpoints.
+**Background jobs / state (updated 2026-12-22 00:50 EST).**
+- **Scripted generation DONE**: 1000/1000 success (29.2 min); store
+  `data/stores/tasks/liftpot/liftpot_seeds1000` in place (summary
+  `summary_seeds1000.json`); `liftpot_bc_2k` sees both sibling stores (~155k frames).
+- **BC finetune RUNNING**: `runs/liftpot_bc_2k` (pid 546566 trainer GPU 0,
+  pid 546573 server GPU 1/port 8765; started 23:49). At 00:55: step ~65,700/90,000
+  (~4.3 steps/s, ~1.5 h left; 40k new steps from step_050000 absolute). Constant
+  LR 5e-6, BC_DECAY_STEPS=0. Watchpoints: 10k-window loss after ~70k, GUI/gate
+  eval on GPU 1 checkpoints (use 20 seeds for checkpoint selection).
+- **Production ops staging branch `prod-ops-v2`** is in sibling worktree
+  `../roboeval-sol-ops` (do not switch main checkout): Phases 1+2 CPU-only DONE
+  (config/provenance/MLflow tracking; opt-in train.py flags; ops CLI + systemd
+  templates + `bc`/`gate` commands + `scripts/run_prod.sh`; docs
+  `docs/RUNBOOK_OPS.md`; tests 18 ops + 26 existing pass). Next: disposable
+  GPU/systemd smoke once BC ends; optimizer/RNG checkpoint fidelity + DataLoader
+  `num_workers` profiling; then cutover merge.
 - **Archive cleanup (OTHER session, still running)**: wrapper
   `/tmp/opencode/run_archive_cleanup.sh` (pid `/tmp/opencode/archive_cleanup.pid`),
   log `runs/archive_cleanup.log`; uploads **381 GB / 6,362 files** to
@@ -58,13 +64,11 @@
 
 ### Next tasks after archive cleaning is verified
 
-1. **Generate 1000 NEW LiftPot scripted episodes** (seeds 1000–1999), keeping existing 1000:
-   RUNNING via `/tmp/opencode/run_generate_seeds1000.sh` (see above; expected output
-   `data/stores/tasks/liftpot/liftpot_seeds1000`; verify `GEN_SEEDS1000_DONE` and
-   `summary_seeds1000.json` 1000/1000 success). `list_stores` on
-   `data/stores/tasks/liftpot` discovers both sibling stores = 2000 episodes /
-   ~155k frames.
-2. **Fine-tune current policy on combined 2000 eps / ~155k frames**, new run dir, resuming
+1. **Generate 1000 NEW LiftPot scripted episodes** — DONE (1000/1000 success,
+   `data/stores/tasks/liftpot/liftpot_seeds1000`; both sibling stores =
+   2000 episodes / ~155k frames).
+2. **Fine-tune current policy on combined 2000 eps / ~155k frames** — RUNNING
+   in `runs/liftpot_bc_2k` (see LIVE STATUS above), resuming
    from the learned checkpoint (never vanilla SmolVLM2). Verified in code: both sibling
    stores are auto-discovered by `list_stores`; on `--resume-from`, norm stats load
    from the old checkpoint (not recomputed), so resume is compatible. Launch:
