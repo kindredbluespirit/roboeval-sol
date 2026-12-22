@@ -232,6 +232,8 @@ def main() -> int:
     p.add_argument("--save-every", type=int, default=1000)
     p.add_argument("--refresh-every", type=int, default=20)
     p.add_argument("--resume", action="store_true")
+    p.add_argument("--resume-from", type=Path, default=None,
+                   help="explicit checkpoint directory to resume from (overrides --resume)")
     args = p.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -255,7 +257,12 @@ def main() -> int:
         )
 
     # checkpoint / resume
-    ckpt_before = latest_checkpoint(args.run) if args.resume else None
+    if args.resume_from is not None:
+        ckpt_before = args.resume_from
+        if not (ckpt_before / "config.json").exists():
+            raise SystemExit(f"--resume-from checkpoint has no config.json: {ckpt_before}")
+    else:
+        ckpt_before = latest_checkpoint(args.run) if args.resume else None
     start_step = 0
     if ckpt_before is not None:
         policy, norm_stats = load_policy_and_stats(ckpt_before, device=str(device))

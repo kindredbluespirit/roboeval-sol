@@ -176,6 +176,7 @@ Commands:
 
 Environment overrides (defaults):
   RUN=runs/run1 STORES=data/stores/scripted PORT=8765
+  RESUME_FROM="" (optional explicit checkpoint dir to resume from; overrides --resume)
   TRAIN_GPU=0 SERVE_GPU=1 BATCH_SIZE=4 LR=5e-5 TRAIN_STEPS=30000 BC_STEPS=$BC_STEPS
   BC_GATE_SUCCESS=$BC_GATE_SUCCESS BC_GATE_TP=$BC_GATE_TP REQUIRE_BC_GATE=$REQUIRE_BC_GATE
   ROLLOUT_WINDOW=$ROLLOUT_WINDOW ROLLOUT_DECAY=$ROLLOUT_DECAY ROLLOUT_DECAY_STEPS=$ROLLOUT_DECAY_STEPS
@@ -277,6 +278,8 @@ do_generate() {
 }
 
 do_train() {
+  local resume_from_args=()
+  if [[ -n "${RESUME_FROM:-}" ]]; then resume_from_args=(--resume-from "$RESUME_FROM"); fi
   if [[ $FG -eq 1 ]]; then
     log_section "$LOG_DIR/train.log" "train (fg)"
     env PYTHONPATH="$ROOT/src" CUDA_VISIBLE_DEVICES="$TRAIN_GPU" "$TRAIN_PY" "$ROOT/scripts/train.py" \
@@ -285,7 +288,7 @@ do_train() {
       --beta1 "$BETA1" --beta2 "$BETA2" --warmup-steps "$WARMUP_STEPS" --decay-steps "$DECAY_STEPS" --min-lr "$MIN_LR" \
       --rollout-window "$ROLLOUT_WINDOW" --rollout-decay "$ROLLOUT_DECAY" --rollout-decay-steps "$ROLLOUT_DECAY_STEPS" \
       --save-every "$SAVE_EVERY" --log-every "$LOG_EVERY" --refresh-every "$REFRESH_EVERY" \
-      --resume "$@" 2>&1 | tee -a "$LOG_DIR/train.log"
+      --resume "${resume_from_args[@]}" "$@" 2>&1 | tee -a "$LOG_DIR/train.log"
     return
   fi
   if is_running trainer; then echo "trainer already running (pid $(cat "$(pid_file trainer)"))"; return 0; fi
@@ -296,7 +299,7 @@ do_train() {
     --beta1 "$BETA1" --beta2 "$BETA2" --warmup-steps "$WARMUP_STEPS" --decay-steps "$DECAY_STEPS" --min-lr "$MIN_LR" \
     --rollout-window "$ROLLOUT_WINDOW" --rollout-decay "$ROLLOUT_DECAY" --rollout-decay-steps "$ROLLOUT_DECAY_STEPS" \
     --save-every "$SAVE_EVERY" --log-every "$LOG_EVERY" --refresh-every "$REFRESH_EVERY" \
-    --resume "$@" >> "$LOG_DIR/train.log" 2>&1 < /dev/null &
+    --resume "${resume_from_args[@]}" "$@" >> "$LOG_DIR/train.log" 2>&1 < /dev/null &
   echo $! > "$(pid_file trainer)"
   echo "started trainer pid $! -> $LOG_DIR/train.log"
 }
