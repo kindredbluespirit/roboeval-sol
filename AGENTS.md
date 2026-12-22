@@ -34,6 +34,11 @@
   (`eval/step_090000_n20/summary.json`), better than 50k baseline 12/20, 0.70, 0.626.
   **Gate FAIL** (success 0.700 meets 0.70; tp 0.775 < 0.90) — `bc_gate.json` failed.
   6 failures all hit 200-step budget with tp 0/0.25/0.5 (grasp/pre-lift failures).
+- **BC epoch-2 finetune DONE**: `runs/liftpot_bc_2k_e2` resumed from
+  `runs/liftpot_bc_2k/policies/step_090000`, finished **step 130,000** (40k new
+  steps, 9,141 s, 4.38 steps/s, 2.54 h, final action_loss ~0.185);
+  `LATEST=step_130000`; server running on pid 594944 (port 8765). Not yet
+  evaluated (next: 20-seed eval/gate on step_130000).
 - **Production ops staging branch `prod-ops-v2`** is in sibling worktree
   `../roboeval-sol-ops` (do not switch main checkout): Phases 1+2 CPU-only DONE
   (config/provenance/MLflow tracking; opt-in train.py flags; ops CLI + systemd
