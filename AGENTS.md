@@ -2,6 +2,9 @@
 
 ## Working efficiently (minimize exploration tokens)
 
+- **AGENTS.md is the living state log: after every action/state change (upload/training
+  progress, checkpoints, eval results, decisions, next plan), update LIVE STATUS/NEXT
+  STEPS here and commit+push. Next sessions must rely on this file, not re-explore.**
 - Read this LIVE STATUS first; trust recorded findings. Do **not** re-explore the repo,
   old runs, or file layouts for simple tasks — only inspect what the current task needs.
 - Use targeted commands (`rg -n`, `sed -n 'A,Bp'`, `head/tail`, small Python summaries)
@@ -20,7 +23,7 @@
 - Uploading **381 GB / 6,362 files** to public HF bucket
   `hf://buckets/kindredbluespirit/roboeval-sol-run/archive/...`; manifest at
   `runs/_archive_stage/archive/_MANIFEST.json` (hardlink stage `runs/_archive_stage`).
-  Progress at 22:04: ~124 GB / 1001 files uploaded; slow (~5–17 MB/s), ETA hours.
+  Progress at 22:17: **130 GB / 2001 files** uploaded; slow (~5–17 MB/s), ETA hours.
 - When sync finishes the script auto-verifies every remote path + size against the
   manifest, then deletes local originals + stage and prints `ARCHIVE_VERIFIED_AND_CLEANED`.
   Nothing is deleted before verification.
