@@ -21,13 +21,18 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-23 ~01:00 EST)
 
-**RL v4 "learn from failures" training DONE** (150k→160k, 4,092 s / 68 min at
-batch8, 58 rounds / 378/464=81.5% rollout success, 46.9k frames; all jobs stopped).
-Eval `runs/liftpot_rl_v4_fail/eval/v4_fail_160000_{std20,extra30,fresh20}` is
-running on 70 seeds vs clean_v3 160k 0.886/0.925/0.897 & 150k 0.886/0.939/0.900.
-Recipe as launched: `ROLLOUT_SUCCESS_ONLY=0` (failures included)
-`ROLLOUT_WEIGHT=5`, `BATCH_SIZE=8`, `LR=1.5e-6`, `NOISE=0`, force-active,
-`COLLECT_CHUNK_EXEC=0`, seeded clean_v3 150k.
+**No jobs running; GPUs/port 8765 free; all trainers/servers/collectors stopped.**
+**RL v4 "learn from failures" DONE — no gain over clean_v3 (plateau confirmed).**
+`runs/liftpot_rl_v4_fail` 150k→160k, 4,092 s / 68 min (batch8), 58 rounds /
+378/464=81.5% rollout success, 46.9k frames; recipe `ROLLOUT_SUCCESS_ONLY=0`
+(failures included), `ROLLOUT_WEIGHT=5`, `BATCH_SIZE=8`, `LR=1.5e-6`, `NOISE=0`,
+force-active, full-chunk collection, seeded clean_v3 150k. **70-seed eval: 61/70 =
+0.871 success, 0.929 tp, 0.888 score** (std20 0.85, extra30 0.867, fresh20 0.90)
+vs clean_v3 150k 62/70=0.886/0.939/0.900 and 160k 62/70=0.886/0.925/0.897.
+Paired vs v3_150: 7 wins / 8 losses (p~1.0); vs v3_160: 6/7 (p~1.0); vs BC130
+15/7 (p~0.13). Failures + bigger batch + higher rollout share + lower LR did not
+break the plateau; best remains clean_v3 `step_150000` (score/tp) / `step_160000`
+(equal success). Eval files `runs/liftpot_rl_v4_fail/eval/v4_fail_160000_*`.
 **Clean RL v3 plateaued at 150k/160k — 150k is nominal best (62/70 success,
 0.939 tp, 0.900 score).** Continued 150k→160k (2,350 s, 59 completed rollout
 rounds total / ~80% rollout success, no collapse). 160k eval on same 70 seeds:
