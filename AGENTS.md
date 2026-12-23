@@ -21,14 +21,12 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-23 ~01:00 EST)
 
-**ACTIVE: clean RL v3 continuation 140k→150k** in `runs/liftpot_rl_clean_v3`
-(launched ~01:15 EST; same recipe `NOISE=0 ROLLOUT_SUCCESS_ONLY=1
-SCRIPTED_FORCE_ACTIVE=1 COLLECT_CHUNK_EXEC=0 ROLLOUT_WEIGHT=3 LR=2.5e-6
-TRAIN_STEPS=150000`, `REQUIRE_BC_GATE=0` because seeded LATEST=140000 vs gate for
-135k; resumes from 140k with optimizer_state; trainer pid in
-`runs/liftpot_rl_clean_v3/trainer.pid`, log `.../logs/train.log`, 10k steps ~40 min;
-collector will add rounds 19+). Goal: test if clean RL keeps improving past 140k;
-eval 145k and 150k on the same 70 seeds vs 140k 0.814 / 135k 0.771 / 130k 0.757.
+**ACTIVE: eval of clean RL v3 145k and 150k on the same 70 seeds** (training
+continued 140k→150k, 2,413 s / 40 min, 45 completed rollout rounds total / 291/360
+success = ~81%, no collapse; new rounds 19-45 mostly 5-8/8). All trainer/collector
+stopped; direct eval servers will be stopped by the background script when done.
+Eval tags `runs/liftpot_rl_clean_v3/eval/rl_v3_{145000,150000}_{std20,extra30,fresh20}`.
+Compare to 140k 0.814 / 135k 0.771 / 130k 0.757 over 70 seeds.
 **Best checkpoints — 3-way comparison on same 70 seeds** (std 2000000-2019 +
 extra 2000020-2049 + fresh 2000100-2019):
 | checkpoint | success | tp | score |
