@@ -37,11 +37,14 @@ COLLECT_CHUNK_EXEC=0 ROLLOUT_WEIGHT=3 LR=2.5e-6`, 18 clean rounds / 115/144 succ
 `clean_v3_140k_nocfg`: success **0.900**, tp **0.9625**, score **0.918** vs BC 135k
 **0.950/0.975/0.957** (difference 1 episode, within eval noise, but no improvement).
 All RL processes stopped; server stopped. Keep `runs/liftpot_rl_clean_v3` for data.
-- **ACTIVE: BC continuation 135k→140k** in `runs/liftpot_bc_ctrl` (same checkpoint
-dir, optimizer_state restored, LR 2.5e-6, force-active ON, 5k steps ~20 min; trainer
-pid in `runs/liftpot_bc_ctrl/trainer.pid`, log `runs/liftpot_bc_ctrl/logs/train.log`).
-Goal: test whether more low-LR BC keeps improving beyond 0.950 (130k→135k did
-0.85→0.95). Eval 140k vs 135k; keep best checkpoint.
+- **BC continuation 135k→140k DONE — degraded, peak is 135k.** `runs/liftpot_bc_ctrl`
+140000 eval (`eval/ctrl_140k_nocfg`): success **0.800**, tp **0.8625**, score **0.818**
+vs 135k **0.950/0.975/0.957**. So low-LR BC overshot after 135k; keep 135k as best.
+- **ACTIVE: inference sweep on best ctrl 135k** (server pinned to
+`runs/liftpot_bc_ctrl/policies/step_135000`, pid `runs/liftpot_bc_ctrl/server_135k.pid`
+on :8765, log `server_135k.log`): evaluating CHUNK_EXEC=10, 3, 0 (baseline 5 = 0.950)
+on 20 seeds 2000000-2019; logs `eval_ce{10,3,0}.log`, tags `ctrl_135k_ce*`. Stop:
+`kill $(cat runs/liftpot_bc_ctrl/server_135k.pid)`.
 - Code commits: `36d3ffd` SCRIPTED_FORCE_ACTIVE in run.sh; `73d3e52` wrapper default
 force-active ON; `7c16ce7` clean-recipe features (success-only rollouts, clean labels,
 optimizer state, pinned reload, CFG flags).
