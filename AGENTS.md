@@ -21,12 +21,19 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-23 ~01:00 EST)
 
-**ACTIVE: clean RL v3 continuation 150k→160k** in `runs/liftpot_rl_clean_v3`
-(launched ~02:30 EST, same recipe `REQUIRE_BC_GATE=0 NOISE=0
-ROLLOUT_SUCCESS_ONLY=1 SCRIPTED_FORCE_ACTIVE=1 COLLECT_CHUNK_EXEC=0
-ROLLOUT_WEIGHT=3 LR=2.5e-6 TRAIN_STEPS=160000`, resumes 150k with optimizer state,
-trainer pid in `.../trainer.pid`, log `.../logs/train.log`, ~40 min). Goal: find
-plateau/collapse after 150k strong result; eval 160k on same 70 seeds.
+**No jobs running; GPUs/port 8765 free; all trainers/servers/collectors stopped.**
+**Clean RL v3 plateaued at 150k/160k — 150k is nominal best (62/70 success,
+0.939 tp, 0.900 score).** Continued 150k→160k (2,350 s, 59 completed rollout
+rounds total / ~80% rollout success, no collapse). 160k eval on same 70 seeds:
+**62/70 = 0.886 success, 0.925 tp, 0.897 score** (std20 0.95, extra30 0.867,
+fresh20 0.85). Same 62/70 success as 150k, slightly lower tp/score → plateau.
+McNemar exact paired: 160k vs BC130 p~0.049, vs BC135 p~0.077; 150k vs BC130
+p~0.064, vs BC135 p~0.134 (borderline but consistent ~+9 to +11% success over BC).
+**Conclusion: clean RL v3 works directionally and plateaus by 150k.** Eval files
+under `runs/liftpot_rl_clean_v3/eval/`; `policies/step_150000` and `step_160000` both
+good, keep explicit dirs (LATEST=step_160000). `runs/liftpot_bc_ctrl/LATEST` is the
+worse 140000 BC checkpoint (0.80 std20) — serve explicit dirs. **Never decide on 20
+seeds alone; use the 70-seed sets.**
 
 **70-seed comparison (std 2000000-2019 + extra 2000020-2049 + fresh 2000100-2019):**
 | checkpoint | success | tp | score |
@@ -36,13 +43,7 @@ plateau/collapse after 150k strong result; eval 160k on same 70 seeds.
 | `runs/liftpot_rl_clean_v3/policies/step_140000` (RL) | 57/70 = 0.814 | 0.886 | 0.835 |
 | `runs/liftpot_rl_clean_v3/policies/step_145000` (RL) | 57/70 = 0.814 | 0.886 | 0.833 |
 | `runs/liftpot_rl_clean_v3/policies/step_150000` (RL) | 62/70 = **0.886** | **0.939** | **0.900** |
-- **150k is new best** (+8 successes vs 135k, +9 vs 130k; per seed-set std20 0.80,
-  extra30 0.967, fresh20 0.85). McNemar exact paired vs 140k p~0.36, vs 135k
-  p~0.13, vs 130k p~0.064 (borderline, not yet p<0.05; 70 seeds still modest).
-  Trend 140k=57 →145k=57→150k=62 supports clean RL improving, no collapse (rollout
-  success ~81% over 45 rounds). Eval files under `runs/liftpot_rl_clean_v3/eval/`.
-  Keep all checkpoints; `runs/liftpot_bc_ctrl/policies/LATEST` is worse 140000 BC
-  (0.80 std20), serve explicit dirs. **Never decide on 20 seeds alone.**
+| `runs/liftpot_rl_clean_v3/policies/step_160000` (RL) | 62/70 = **0.886** | 0.925 | 0.897 |
 
 **Completed experiments / findings (2025-12-22 night):**
 - **Neutral-BC + CFG (negative)**: `runs/liftpot_bc_neutral` (130k→135k, LR 5e-6,
