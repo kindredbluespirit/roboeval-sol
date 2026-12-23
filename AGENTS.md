@@ -35,7 +35,7 @@ Driver runs `run.sh up` → waits trainer exit → `down` → `serve` → `gui -
 std20/extra30/fresh20 → `down`, then writes `runs/v5b_ablation_results.json` with
 paired McNemar vs clean_v3 160k/150k and v5b. Stop with `scripts/run.sh down
 --task LiftPot --run <run>` for whichever run is active if aborting.
-**RL v5b DONE — no gain; fresh plain+inject data as currently weighted did not beat fresh plain+inject data as currently weighted did not beat
+**RL v5b DONE — no gain; fresh plain+inject data as currently weighted did not beat
 clean_v3.** `runs/liftpot_rl_v5b_scripted` 150k→160k (2,462 s, 35 rounds /
 211/280=75.4% rollout success, decay fixed x1.00 for all 4 scripted stores /
 182,027f dataset). 70-seed eval: **56/70 = 0.800 success, 0.836 tp, 0.809 score**
