@@ -80,6 +80,57 @@ def _rollout_first_steps_path(run_dir: Path) -> Path:
     return run_dir / "rollout_first_step.json"
 
 
+def _scripted_first_steps_path(run_dir: Path) -> Path:
+    return run_dir / "scripted_first_step.json"
+
+
+def _store_signature(paths: list[Path]) -> tuple:
+    return tuple(
+        (str(r), (r / "meta.json").stat().st_mtime_ns)
+        for r in list_stores(paths)
+        if (r / "meta.json").exists()
+    )
+
+
+def _scripted_roots_and_decays(
+    run_dir: Path,
+    scripted_store_paths: list[Path],
+    step: int,
+    *,
+    decay: float,
+    decay_steps: int,
+) -> tuple[list[Path], dict[str, float]]:
+    """All current scripted store roots and their age-decay sample shares."""
+    roots = list_stores(scripted_store_paths)
+    state_path = _scripted_first_steps_path(run_dir)
+    state: dict = {}
+    if state_path.exists():
+        try:
+            state = json.loads(state_path.read_text())
+        except (OSError, json.JSONDecodeError):
+            state = {}
+    first = state.setdefault("first_step", {})
+    changed = False
+    for root in roots:
+        key = root.name
+        if key not in first:
+            first[key] = int(step)
+            changed = True
+    if changed:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = state_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
+        tmp.replace(state_path)
+    decays: dict[str, float] = {}
+    for root in roots:
+        if decay_steps > 0 and 0.0 < decay < 1.0:
+            age = max(int(step) - int(first[root.name]), 0)
+            decays[root.name] = float(decay) ** (age / float(decay_steps))
+        else:
+            decays[root.name] = 1.0
+    return roots, decays
+
+
 def _rollout_rounds_and_decays(
     run_dir: Path,
     rollout_dir: Path,
@@ -107,6 +158,7 @@ def _rollout_rounds_and_decays(
             first[p.name] = int(step)
             changed = True
     if changed:
+        state_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = state_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(state, indent=1, sort_keys=True))
         tmp.replace(state_path)
@@ -159,20 +211,27 @@ def _build_dataset(
     rollout_decays: dict[str, float] | None = None,
     rollout_success_only: bool = False,
     scripted_force_active: bool = False,
+    scripted_decays: dict[str, float] | None = None,
 ) -> RoboEvalDataset:
     sources: list[StoreSource] = []
     if scripted_paths:
-        n = _count_frames(scripted_paths)
-        sources.append(StoreSource(
-            paths=tuple(str(p) for p in scripted_paths),
-            name="scripted",
-            fixed_advantage=1.0,
-            share=1.0,
-            weight_scale=max(float(n), 1.0) * scripted_weight,
-            # Ilia-style RECAP trains the neutral branch via stochastic neutral masking;
-            # force-active is kept only as a legacy/ablation option.
-            force_advantage_active=scripted_force_active,
-        ))
+        decays = scripted_decays or {}
+        for root in scripted_paths:
+            n = _count_frames([root])
+            if n <= 0:
+                continue
+            sources.append(StoreSource(
+                paths=(str(root),),
+                name=f"scripted_{root.name}",
+                fixed_advantage=1.0,
+                share=1.0,
+                weight_scale=max(float(n), 1.0)
+                * scripted_weight
+                * float(decays.get(root.name, 1.0)),
+                # Ilia-style RECAP trains the neutral branch via stochastic neutral masking;
+                # force-active is kept only as a legacy/ablation option.
+                force_advantage_active=scripted_force_active,
+            ))
     if rollout_paths:
         decays = rollout_decays or {}
         for p in rollout_paths:
@@ -217,6 +276,10 @@ def main() -> int:
                    help="per-decay-steps sampling-share multiplier for older rollout rounds")
     p.add_argument("--rollout-decay-steps", type=int, default=1000,
                    help="optimizer steps between rollout-share decay steps")
+    p.add_argument("--scripted-decay", type=float, default=0.8,
+                   help="per-decay-steps sampling-share multiplier for older scripted stores")
+    p.add_argument("--scripted-decay-steps", type=int, default=1000,
+                   help="optimizer steps between scripted-share decay steps")
     p.add_argument("--norm-stats", type=Path, default=None,
                    help="norm_stats.json (default: <run>/norm_stats.json, computed if missing)")
     p.add_argument("--steps", type=int, default=1000, help="total optimizer steps")
@@ -368,6 +431,13 @@ def main() -> int:
         return ckpt
 
     def refresh(step_now: int, tag: str) -> tuple[RoboEvalDataset, object]:
+        scripted_now, scripted_decays_now = _scripted_roots_and_decays(
+            args.run,
+            args.scripted_stores,
+            step_now,
+            decay=args.scripted_decay,
+            decay_steps=args.scripted_decay_steps,
+        )
         if args.bc_only:
             rounds_now: list[Path] = []
             decays_now: dict[str, float] = {}
@@ -383,7 +453,7 @@ def main() -> int:
             if rounds_now:
                 compute_advantages(rounds_now)
         dataset = _build_dataset(
-            scripted_paths=scripted_roots,
+            scripted_paths=scripted_now,
             rollout_paths=rounds_now,
             camera_map=camera_map,
             norm_stats=norm_stats,
@@ -393,6 +463,7 @@ def main() -> int:
             rollout_decays=decays_now,
             rollout_success_only=args.rollout_success_only,
             scripted_force_active=args.scripted_force_active,
+            scripted_decays=scripted_decays_now,
         )
         loader = _make_iterator(dataset, args.batch_size, args.num_workers, args.seed + start_step)
         # infinite batch iterator
@@ -401,8 +472,8 @@ def main() -> int:
                 for batch in loader:
                     yield batch
         mix = []
-        if scripted_roots:
-            mix.append(f"scripted={_count_frames(scripted_roots)}f")
+        for p in scripted_now:
+            mix.append(f"{p.name}={_count_frames([p])}f x{scripted_decays_now.get(p.name, 1.0):.2f}")
         if args.bc_only:
             mix.append("rollouts=off(bc-only)")
         else:
@@ -413,7 +484,7 @@ def main() -> int:
                 )
         msg = (
             f"[data] {tag}: dataset {len(dataset)} frames "
-            f"({len(scripted_roots)} scripted stores, {len(rounds_now)} rollout rounds), "
+            f"({len(scripted_now)} scripted stores, {len(rounds_now)} rollout rounds), "
             f"cameras={[mk for mk, _ in dataset.camera_map]}, mix: {', '.join(mix) or 'none'}"
         )
         log.info("%s", msg)
@@ -423,7 +494,10 @@ def main() -> int:
     if args.bc_only:
         print("[train] BC-only mode: scripted stores only; rollout refresh disabled", flush=True)
     dataset, batch_iter = refresh(start_step, "data")
-    sig = _round_signature([] if args.bc_only else _completed_rounds(rollout_dir))
+    sig = (
+        _round_signature([] if args.bc_only else _completed_rounds(rollout_dir)),
+        _store_signature(args.scripted_stores),
+    )
     # make an initial checkpoint so a parallel collector can start immediately
     if ckpt_before is None:
         ckpt0 = _save_ckpt(0)
@@ -445,7 +519,10 @@ def main() -> int:
             and (step_idx - start_step) % args.refresh_every == 0
         ):
             rounds_now = _completed_rounds(rollout_dir)
-            new_sig = _round_signature(rounds_now)
+            new_sig = (
+                _round_signature(rounds_now),
+                _store_signature(args.scripted_stores),
+            )
             if new_sig != sig:
                 sig = new_sig
                 dataset, batch_iter = refresh(step_idx, f"refresh@{step_idx}")

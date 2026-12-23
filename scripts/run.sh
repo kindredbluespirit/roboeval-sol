@@ -67,6 +67,7 @@ TRAIN_GPU="${TRAIN_GPU:-0}"
 SERVE_GPU="${SERVE_GPU:-1}"
 LOOP_ROUNDS="${LOOP_ROUNDS:-100}"
 LOOP_SLEEP="${LOOP_SLEEP:-30}"
+SCRIPTED_ROUND_EVERY="${SCRIPTED_ROUND_EVERY:-0}"
 SERVER_URL="${SERVER_URL:-http://127.0.0.1:${PORT}}"
 BUCKET="${RBE_BUCKET:-kindredbluespirit/roboeval-sol-run}"
 SYNC_INTERVAL="${SYNC_INTERVAL:-30}"
@@ -93,7 +94,7 @@ export ROOT RUN STORES PORT RESOLUTION CAMERAS FAMILIES POLICIES EPISODES
 export COLLECT_EPISODES ROLLOUTS_PER_SEED NOISE CHUNK_EXEC COLLECT_CHUNK_EXEC EVAL_EPISODES EVAL_SEED_BASE BATCH_SIZE LR TRAIN_STEPS
 export TASK
 export BC_STEPS BC_GATE_SUCCESS BC_GATE_TP REQUIRE_BC_GATE ROLLOUT_WINDOW ROLLOUT_DECAY ROLLOUT_DECAY_STEPS
-export SCRIPTED_WEIGHT ROLLOUT_WEIGHT USE_CFG CFG_WEIGHT ROLLOUT_SUCCESS_ONLY SCRIPTED_FORCE_ACTIVE
+export SCRIPTED_WEIGHT ROLLOUT_WEIGHT USE_CFG CFG_WEIGHT ROLLOUT_SUCCESS_ONLY SCRIPTED_FORCE_ACTIVE SCRIPTED_ROUND_EVERY
 export BETA1 BETA2 WARMUP_STEPS DECAY_STEPS MIN_LR
 export SAVE_EVERY LOG_EVERY REFRESH_EVERY TRAIN_GPU SERVE_GPU LOOP_ROUNDS LOOP_SLEEP SERVER_URL
 export EVAL_GUI_EPISODES EVAL_GUI_DISPLAY
@@ -172,6 +173,8 @@ Commands:
                               writes \$RUN/bc_gate.json; exits non-zero on failure
   serve [--fg] [args]         launch policy server on GPU $SERVE_GPU (or --fg)
   collect [ROUND] [args]      collect one rollout round (default next free round)
+  scripted [--task T] [--plain N] [--inject M] [--gen G]
+                              generate one fresh scripted + injected-recovery generation
   loop [--rounds N] [--start N] [--fg] [args]
                               continuously collect rollout rounds
   up [--generate] [--rounds N]
@@ -424,6 +427,14 @@ collector_loop_body() {
     else
       echo "$(date -Is) $i failed rc=$?" >> "$LOG_DIR/collector_loop.log"
     fi
+    if [[ "$SCRIPTED_ROUND_EVERY" -gt 0 && $((i % SCRIPTED_ROUND_EVERY)) -eq 0 ]]; then
+      if "$ROOT/scripts/scripted_round.sh" "$RUN" --task "${TASK:-LiftPot}" \
+          >> "$LOG_DIR/scripted_round.log" 2>&1; then
+        echo "$(date -Is) scripted round done after collect $i" >> "$LOG_DIR/collector_loop.log"
+      else
+        echo "$(date -Is) scripted round FAILED after collect $i" >> "$LOG_DIR/collector_loop.log"
+      fi
+    fi
     sleep "$sleep_s"
   done
 }
@@ -624,6 +635,10 @@ do_gui() {
     --chunk-exec "$CHUNK_EXEC" "${cfg[@]}" "${args[@]}"
 }
 
+do_scripted() {
+  "$ROOT/scripts/scripted_round.sh" "$RUN" "${ARGS[@]}"
+}
+
 do_status() {
   echo "RUN=$RUN"
   for svc in trainer server collector sync_trainer sync_collector; do
@@ -761,6 +776,7 @@ case "$cmd" in
   gate) do_gate ;;
   serve) do_serve "${ARGS[@]}" ;;
   collect) do_collect ;;
+  scripted) do_scripted ;;
   loop) do_loop "${ARGS[@]}" ;;
   _collector_loop)
     start=1; rounds="$LOOP_ROUNDS"; sleep_s="$LOOP_SLEEP"; extra=()
