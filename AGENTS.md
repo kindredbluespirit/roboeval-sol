@@ -21,19 +21,28 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-22 ~21:50 EST)
 
-**ACTIVE: BC-only drift control** — `runs/liftpot_bc_ctrl`, launched ~22:20 EST:
-`RESUME_FROM=$PWD/runs/liftpot_bc_2k_e2/policies/step_130000 BC_STEPS=135000
-BC_DECAY_STEPS=0 LR=2.5e-6 SCRIPTED_FORCE_ACTIVE=1 TASK=LiftPot scripts/run.sh bc
---task LiftPot --run runs/liftpot_bc_ctrl`. Purpose: isolate fresh-AdamW/LR resume
-drift from neutral-dropout effect (5k steps, force-active ON, LR 2.5e-6; trainer pid in
-`runs/liftpot_bc_ctrl/trainer.pid`, log `runs/liftpot_bc_ctrl/logs/train.log`, server
-will start on GPU1 :8765 after first ckpt). Next: eval 20 seeds vs 130k baseline;
-if control holds ~0.85, launch clean small RL with `NOISE=0 ROLLOUT_SUCCESS_ONLY=1
-SCRIPTED_FORCE_ACTIVE=1 ROLLOUT_WEIGHT~1-3 COLLECT_CHUNK_EXEC=0` from 130k.
-- Code commit `36d3ffd` exposes `SCRIPTED_FORCE_ACTIVE` in run.sh (passes
-`--scripted-force-active`).
+**NEW BEST: `runs/liftpot_bc_ctrl/policies/step_135000` = success 0.950 / tp 0.975 /
+score 0.957** (20 seeds 2000000-2019, eval `runs/liftpot_bc_ctrl/eval/ctrl_135k_nocfg`;
+1 failure seed 2000015). BC-only continuation 130k→135k at LR 2.5e-6 + scripted
+force-active ON (5k steps, 1,139 s; fresh AdamW since 130k had no optimizer_state.pt,
+but 135k checkpoint now includes `optimizer_state.pt`). `bc_gate.json` written passed.
+Finding: do NOT use neutral dropout on this model; more low-LR BC with active
+conditioning improved 0.85→0.95. (Neutral run differed in both neutral dropout and LR
+5e-6 vs 2.5e-6, so LR vs neutral is confounded; force-active + 2.5e-6 is the proven combo.)
 
-**Prior neutral-BC + CFG experiment DONE (negative; best still `step_130000` 0.850).**
+**ACTIVE: clean RL v3** — `runs/liftpot_rl_clean_v3`, launched ~22:50 EST with
+`NOISE=0 ROLLOUT_SUCCESS_ONLY=1 SCRIPTED_FORCE_ACTIVE=1 COLLECT_CHUNK_EXEC=0
+ROLLOUT_WEIGHT=3 SCRIPTED_WEIGHT=1 ROLLOUT_WINDOW=6 ROLLOUT_DECAY=0.8
+TRAIN_STEPS=140000 DECAY_STEPS=0 LR=2.5e-6 TASK=LiftPot scripts/run.sh up --task
+LiftPot --run runs/liftpot_rl_clean_v3 --rounds 60`. Seeded from ctrl step_135000
+(hardlink incl. optimizer_state.pt, LATEST, bc_gate, eval ref). Trainer pid in
+`runs/liftpot_rl_clean_v3/trainer.pid`, log `.../logs/train.log`; server GPU1 :8765,
+collector loop running (stop with `run.sh down`). Goal: 135k→140k clean success-only
+rollout training, eval 20 seeds at 140k; if it doesn't beat 0.950 stop/revisit.
+- Code commit `36d3ffd` exposes `SCRIPTED_FORCE_ACTIVE` in run.sh; `73d3e52` makes
+wrapper default force-active ON.
+
+**Prior neutral-BC + CFG experiment DONE (negative; best now ctrl 135k 0.950).**
 **Neutral-BC + CFG experiment DONE (negative result; best checkpoint remains
 `step_130000` in `runs/liftpot_bc_2k_e2` at 0.850).** Ran `runs/liftpot_bc_neutral`:
 BC-only continuation 130k→135k (5k steps, 1,178 s, scripted only, neutral dropout ON,
