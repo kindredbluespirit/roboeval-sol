@@ -21,17 +21,22 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-23 ~01:00 EST)
 
-**ACTIVE: first fresh scripted round for RL v5** (`scripts/scripted_round.sh
-runs/liftpot_rl_v5_scripted --task LiftPot --plain 200 --inject 100`, launched
-~11:30 EST into new clean store root `data/stores/tasks/liftpot_clean`; log
-`runs/liftpot_rl_v5_scripted_scripted_gen.log`). Background shell 121642. New
-store root contains hardlinked legacy `liftpot` (seeds 0-999, clean) and will get
-`liftpot_g0001_plain` (seeds 73,210,000.. skipping official 1000-1049) and
-`liftpot_g0001_inject` (120,020,000..; injected error + scripted Retry recovery).
-Legacy `liftpot_seeds1000` (contains official seeds 1000-1049) is NOT linked into
-the clean root. Next once generation finishes: check stored counts and launch RL v5
-from clean_v3 160k/150k using clean root (same clean recipe + new scripted/inject
-data; optional `SCRIPTED_ROUND_EVERY` for auto generations).
+**ACTIVE: RL v5 with fresh scripted + injected recovery data** — `runs/liftpot_rl_v5_scripted`,
+launched ~15:48 EST. Clean store root `data/stores/tasks/liftpot_clean` verified:
+`liftpot` (legacy clean seeds 0-999, 1000 eps, 77,628f), `liftpot_g0001_plain`
+(seeds 73,210,000..73,210,199, 200 eps, 15,636f), `liftpot_g0001_inject` (100 eps
+stored from 116 attempts, seeds 120,020,000..120,020,115, 9,147 branch frames;
+origin=inject, branch_t ~58; 16 skips: slips/failures filtered); total 102,411
+frames, zero official-seed overlap. Generation log
+`runs/liftpot_rl_v5_scripted_scripted_gen.log` (plain 343s, inject 498s).
+Seeded from clean_v3 `step_150000` (hardlink incl optimizer_state, gate JSON for
+150k 70-seed 0.886/0.939/0.900). Recipe: `STORES=.../liftpot_clean NOISE=0
+ROLLOUT_SUCCESS_ONLY=1 SCRIPTED_FORCE_ACTIVE=1 COLLECT_CHUNK_EXEC=0
+ROLLOUT_WEIGHT=3 TRAIN_STEPS=160000 DECAY_STEPS=0 LR=2.5e-6 BATCH_SIZE=4`,
+`SCRIPTED_ROUND_EVERY=0` for this run. Startup log confirms dataset 102,411 frames,
+3 scripted sources w/ decay x1.00. Trainer pid in `.../trainer.pid`, log
+`.../logs/train.log`; server/collector running. Goal: eval 160k on same 70 seeds
+vs clean_v3 160k 0.886/0.925/0.897, 150k 0.886/0.939/0.900, v4 0.871.
 
 **RL pipeline change commit `fb17bf5` (pushed):**
 - `generate_scripted_data.py`: excludes official seeds 1000-1049 by default
