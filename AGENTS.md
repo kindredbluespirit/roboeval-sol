@@ -30,14 +30,29 @@
   log `runs/liftpot_rl_130k/logs/train.log`)
 - server pid **673619** (GPU 1, port 8765, serving `runs/liftpot_rl_130k`; verified
   `/health` step_130000; auto-reloads LATEST)
-- collector loop pid **673936** (`_collector_loop --start 1 --rounds 100 --sleep 30`),
-  currently on `rollouts/round_0001` (8 eps, seed_base 7000); log
-  `runs/liftpot_rl_130k/logs/collector_loop.log` / `collect.log`
+- collector loop pid **678093** (relaunched 19:13:33 EST by user after bad-noise
+  discovery; `NOISE=0.002`, 8 eps/round, log
+  `runs/liftpot_rl_130k/logs/collector_loop.log` / `collect.log`; note
+  `_collector_loop` dispatch bug: it ignores passed `--start/--rounds/--sleep` and
+  runs defaults start=1/LOOP_ROUNDS/LOOP_SLEEP). Rounds restarted at `round_0001`.
+  - Original rounds 1–4 collected at `NOISE=0.01` were **0/32 success** (all 200-step
+    budget, tp 0–0.25; rollout action loss 8–12 vs 0.2–0.5 scripted); archived to
+    `/tmp/opencode/rl_bad_rounds/` (not in training).
+  - Diagnostic on pristine `step_130000` (seeds 7000–7003, 1 rollout each):
+    noise 0 -> 3/4 success (tp .81); noise 0.0005 -> 2/4 (tp .69); noise 0.002 -> 2/4
+    (tp .62); noise 0.01 -> 0/2 (tp .5). Noise 0.01 breaks the grasp; 0.002 keeps a
+    success/failure mix (good RL signal).
+  - New `round_0001` at noise 0.002 (collected by `step_133000`): 2/8 success,
+    tp_avg 0.38, 1375 frames; `round_0002` 1476 frames; trainer refresh@134160 picked
+    both up (mix: scripted 155199f, round_0001 x0.45, round_0002 x0.53) and rollout
+    action loss dropped to ~0.05. Leftover partial `round_0005` dir (no DONE, ignored)
+    will be overwritten when the loop reaches it.
 - Monitor: `scripts/run.sh status --task LiftPot --run runs/liftpot_rl_130k`; trainer
-  log should show a `[data] refresh@<step>` mix line and nonzero
-  `policy_success_loss`/`policy_action_loss_rollout` once round_0001 DONE is picked
-  up (refresh every 20 steps). After ~140k steps:
+  log shows `[data] refresh@<step>` mix lines. ETA (at ~4.1 steps/s) finish
+  `step_160000` ~**21:03 EST**. Eval checkpoints at ~135k/140k:
   `EVAL_EPISODES=20 scripts/run.sh eval --task LiftPot --run runs/liftpot_rl_130k rl_140k`.
+  Remember to stop the collector loop when the trainer finishes (it keeps going to
+  round 100).
 - **RL seed run `runs/liftpot_rl_130k`**: clean run dir seeded from the 0.85
   checkpoint: `policies/step_130000` (hardlink copy of
   `runs/liftpot_bc_2k_e2/policies/step_130000`), `bc_gate.json` (passed, matches
