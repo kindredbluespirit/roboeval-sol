@@ -21,72 +21,47 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-22 ~11:35 EST)
 
-**RL TRAINING RUNNING (~2026-12-22 19:01 EST →)** in `runs/liftpot_rl_130k`
-(seeded from the 0.85 checkpoint; original `runs/liftpot_bc_2k_e2` frozen at
-`step_130000`, old BC server pid 594944 stopped). Launched by user with:
-`TRAIN_STEPS=160000 DECAY_STEPS=160000 LR=5e-5 ROLLOUT_WEIGHT=12 scripts/run.sh up --task LiftPot --run runs/liftpot_rl_130k --rounds 100`.
-- trainer pid **673612** (GPU 0, `--steps 160000 --lr 5e-5 --decay-steps 160000
-  --rollout-weight 12 --resume`, started at absolute step 130000, ~4.2 steps/s,
-  log `runs/liftpot_rl_130k/logs/train.log`)
-- server pid **673619** (GPU 1, port 8765, serving `runs/liftpot_rl_130k`; verified
-  `/health` step_130000; auto-reloads LATEST)
-- collector loop pid **678093** (relaunched 19:13:33 EST by user after bad-noise
-  discovery; `NOISE=0.002`, 8 eps/round, log
-  `runs/liftpot_rl_130k/logs/collector_loop.log` / `collect.log`; note
-  `_collector_loop` dispatch bug: it ignores passed `--start/--rounds/--sleep` and
-  runs defaults start=1/LOOP_ROUNDS/LOOP_SLEEP). Rounds restarted at `round_0001`.
-  - Original rounds 1–4 collected at `NOISE=0.01` were **0/32 success** (all 200-step
-    budget, tp 0–0.25; rollout action loss 8–12 vs 0.2–0.5 scripted); archived to
-    `/tmp/opencode/rl_bad_rounds/` (not in training).
-  - Diagnostic on pristine `step_130000` (seeds 7000–7003, 1 rollout each):
-    noise 0 -> 3/4 success (tp .81); noise 0.0005 -> 2/4 (tp .69); noise 0.002 -> 2/4
-    (tp .62); noise 0.01 -> 0/2 (tp .5). Noise 0.01 breaks the grasp; 0.002 keeps a
-    success/failure mix (good RL signal).
-  - New `round_0001` at noise 0.002 (collected by `step_133000`): 2/8 success,
-    tp_avg 0.38, 1375 frames; `round_0002` 1476 frames; trainer refresh@134160 picked
-    both up (mix: scripted 155199f, round_0001 x0.45, round_0002 x0.53) and rollout
-    action loss dropped to ~0.05. Leftover partial `round_0005` dir (no DONE, ignored)
-    will be overwritten when the loop reaches it.
-- Monitor: `scripts/run.sh status --task LiftPot --run runs/liftpot_rl_130k`; trainer
-  log shows `[data] refresh@<step>` mix lines. Remember to stop the collector loop
-  when the trainer finishes (it keeps going to round 100).
-- **RL EVAL REGRESSION (2026-12-22 ~19:50 EST): STOP THIS RUN.** Eval (20 seeds
-  2000000-2000019, pinned server per checkpoint):
+**No training/RL jobs running.** All RL processes on `runs/liftpot_rl_130k`
+(trainer 673612, server 673619, collector 678093) stopped via `run.sh down` at
+~19:55 EST; GPUs 0/1 free (GPU 1 server off, port 8765 free). Original BC run
+`runs/liftpot_bc_2k_e2` remains frozen at `step_130000` (0.850; HF backup intact).
+- **RL v1 FAILED — EVAL REGRESSION (keep for history):** `runs/liftpot_rl_130k`
+  launched from `step_130000` with `TRAIN_STEPS=160000 DECAY_STEPS=160000 LR=5e-5
+  ROLLOUT_WEIGHT=12` (first rounds at `NOISE=0.01` were 0/32 success = all-fail,
+  archived `/tmp/opencode/rl_bad_rounds/`; restarted collector at `NOISE=0.002`,
+  ~35% rollout success). 20-seed eval (2000000-2000019, pinned server):
   - `step_130000` baseline: success **0.850**, tp 0.925, score 0.868
   - `step_135000` (`eval/rl_135000`): success **0.400**, tp 0.650, score 0.463
   - `step_140000` (`eval/rl_140000`): success **0.550**, tp 0.675, score 0.582
-  Rollout success at noise 0.002 was only ~35% per round (vs ~75-85% at noise 0),
-  and rollout action loss spiked 4.6 vs ~0.3 scripted; likely causes: ~30% rollout
-  share (`ROLLOUT_WEIGHT=12`) of mostly-failing/noisy trajectories with neutral-token
-  failure frames, random-init `pred_success/pred_stage` value baseline corrupting GAE
-  advantages, and LR ~6e-6. Trainer was at step ~142.5k with 13+ rounds; recommend
-  `scripts/run.sh down --task LiftPot --run runs/liftpot_rl_130k`, keep pristine
-  `step_130000` (in BC run + hardlink + HF backup), and restart a clean run with
-  lower rollout weight (e.g. 2-4), noise ~0.0005-0.001 or 0, and fixed baseline
-  (zero/outcome-based advantage or train aux heads first).
-- **RL seed run `runs/liftpot_rl_130k`**: clean run dir seeded from the 0.85
-  checkpoint: `policies/step_130000` (hardlink copy of
-  `runs/liftpot_bc_2k_e2/policies/step_130000`), `bc_gate.json` (passed, matches
-  LATEST), `eval/step_130000_n20` reference summary.
-- **RL launch gotchas (weights wired; aux-head baseline still open):** (1) `up` resumes at absolute step
-  130000 but default `TRAIN_STEPS=30000` -> trainer exits "nothing to do"; set
-  `TRAIN_STEPS` > 130000 and LR schedule explicitly (e.g. `DECAY_STEPS=0 LR=5e-6` or
-  matching horizon); (2) rollout source mass is frames×weight, so default
-  `ROLLOUT_WEIGHT=1` gives rollouts only ~3–4% of samples vs ~155k scripted frames
-  (raise `ROLLOUT_WEIGHT` ~10–15 or lower `scripted_weight`); `run.sh` now
-  wires `SCRIPTED_WEIGHT`/`ROLLOUT_WEIGHT` env into `train.py` (still no extra-arg
-  passthrough through `up`); (3) `compute_advantages`
-  value baseline uses `pred_success`/`pred_stage` heads that BC never trained
-  (`episode_value_summary` returns None for scripted stores -> all aux losses 0.0);
-  heads start training on rollout targets but round-1 advantages have random
-  baselines; (4) RECAP in `train.py` is advantage-conditioned FM + exp(A)
-  prioritized sampling (`use_awr_weighting=False`, `critic_loss_coef=0.0`), and `up`
-  does not forward extra train args (`--awr-weighting` unreachable via `up`);
-  (5) old server on port 8765 must be stopped (or different PORT) before starting
-  the new run's server. New-run launch (once decided): `RESUME_FROM=runs/liftpot_bc_2k_e2/policies/step_130000
-  TRAIN_STEPS=<end> DECAY_STEPS=<...> LR=<...> ROLLOUT_WEIGHT=<...>
-  scripts/run.sh up --task LiftPot --run runs/liftpot_rl_130k --rounds N`
-  (or omit RESUME_FROM and let `--resume` pick the seeded LATEST).
+  Rollout action loss spiked up to 4.6 vs ~0.3 scripted. Run was stopped mid-way
+  (~step 142.5k); its `policies/` checkpoints are still on disk (can delete later).
+- **Advantage baseline PATCHED (2026-12-22 ~20:00 EST):** `compute_advantages`
+  (src/roboeval_sol/data/advantages.py) now defaults to a **zero value baseline**
+  (outcome-delta GAE); old behavior via `use_pred_value=True` / CLI
+  `--use-pred-value`. Reason: pred_success/pred_stage heads were untrained through
+  BC (scripted stores have no value targets; aux losses 0.0) and using them as GAE
+  baseline reversed/corrupted advantages. Regression test added in
+  `tests/test_data_pipeline.py` (19 tests pass with test_rl). Note `run.sh` still
+  has `_collector_loop` dispatch bug ignoring `--start/--rounds/--sleep`.
+- **Clean restart run READY: `runs/liftpot_rl_130k_v2`** — seeded same way as v1
+  (hardlink `policies/step_130000` from BC checkpoint, `LATEST=step_130000`, passed
+  `bc_gate.json`, `eval/step_130000_n20` ref, empty `rollouts/`+`logs/`).
+  Recommended launch (lower rollout share, gentle noise, constant low LR):
+  `NOISE=0.0005 ROLLOUT_WEIGHT=3 TRAIN_STEPS=160000 DECAY_STEPS=0 LR=5e-6
+  scripts/run.sh up --task LiftPot --run runs/liftpot_rl_130k_v2 --rounds 60`
+  (no server running now, port 8765 free; `up` passes gate check against seeded
+  LATEST). Eval at 135k/140k with `EVAL_EPISODES=20` (pinned server or accept
+  auto-reload caveat).
+- **RL launch gotchas:** (1) `up` resumes at absolute step 130000; `TRAIN_STEPS`
+  must be >130000 and LR schedule explicit (`DECAY_STEPS=0 LR=5e-6` recommended);
+  (2) rollout source mass = frames×weight so `ROLLOUT_WEIGHT` controls share
+  (default 1 ≈ 3–4% of samples; 3 ≈ ~10%; 12 ≈ ~30%); `run.sh` wires
+  `SCRIPTED_WEIGHT`/`ROLLOUT_WEIGHT`; (3) RECAP in `train.py` is
+  advantage-conditioned FM + exp(A) prioritized sampling (`use_awr_weighting=False`,
+  `critic_loss_coef=0.0`), and `up` doesn't forward extra train args
+  (`--awr-weighting` unreachable via `up`); (4) old server must be stopped before
+  new server binds :8765 (currently already free); (5) collector loop keeps running
+  after trainer ends — stop it with `run.sh down`.
 - **Scripted generation DONE**: 1000/1000 success (29.2 min); store
   `data/stores/tasks/liftpot/liftpot_seeds1000` in place (summary
   `summary_seeds1000.json`); `liftpot_bc_2k` sees both sibling stores (~155k frames).

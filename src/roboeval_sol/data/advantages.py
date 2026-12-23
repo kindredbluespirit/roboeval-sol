@@ -2,7 +2,11 @@
 
 Simple version of Ilia Larchenko's advantage pass:
   reward  r_t = O_{t+1} - O_t, where O = 0.7*success + 0.3*subtask_progress
-  value   baseline from the collecting policy's own recorded head predictions:
+  value   baseline V_t = 0 by default (outcome-delta / Monte-Carlo GAE), because
+          the policy's pred_success/pred_stage heads may be untrained in BC-only
+          runs (scripted stores carry no value targets, so aux losses were 0).
+          Pass ``use_pred_value=True`` to use the collecting policy's recorded
+          head predictions instead:
           V_t = 0.7 * P_success_t + 0.3 * mean_j(P_stage_j_t * open_j)
   GAE     A_t = sum_{k>=t} (lambda * gamma)^(k-t) delta_k,
           delta_t = r_t + gamma * V_{t+1} - V_t (gamma = 1, lambda = 0.95)
@@ -79,8 +83,13 @@ def compute_advantages(
     lam: float = 0.95,
     pos_threshold: float = 0.0,
     clip: float = 2.0,
+    use_pred_value: bool = False,
 ) -> dict:
-    """Compute and write ``advantage.npy`` into every rollout store under `paths`."""
+    """Compute and write ``advantage.npy`` into every rollout store under `paths`.
+
+    ``use_pred_value=False`` (default) uses a zero value baseline (outcome-delta
+    GAE); ``True`` uses the recorded ``pred_success``/``pred_stage`` head outputs.
+    """
     roots = list_stores(paths)
     if not roots:
         raise FileNotFoundError(f"No stores found under {list(paths)}")
@@ -108,7 +117,7 @@ def compute_advantages(
             rewards = np.empty(n, np.float64)
             rewards[:-1] = o[1:] - o[:-1]
             rewards[-1] = terminal - o[-1]
-            V = _value(e, r.arrays, st, n)
+            V = _value(e, r.arrays, st, n) if use_pred_value else np.zeros(n, np.float64)
             a = _gae(rewards, V, lam)
             adv[st: st + n] = a
             used[st: st + n] = True

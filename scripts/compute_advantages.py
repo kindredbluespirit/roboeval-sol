@@ -25,9 +25,13 @@ def main() -> int:
     p.add_argument("--lam", type=float, default=0.95)
     p.add_argument("--pos-threshold", type=float, default=0.0)
     p.add_argument("--clip", type=float, default=2.0)
+    p.add_argument("--use-pred-value", action="store_true",
+                   help="use recorded pred_success/pred_stage heads as GAE baseline "
+                        "(default: zero baseline)")
     a = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    result = compute_advantages(a.stores, lam=a.lam, pos_threshold=a.pos_threshold, clip=a.clip)
+    result = compute_advantages(a.stores, lam=a.lam, pos_threshold=a.pos_threshold, clip=a.clip,
+                                use_pred_value=a.use_pred_value)
     print(result)
     return 0
 

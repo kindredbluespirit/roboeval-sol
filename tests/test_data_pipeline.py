@@ -211,3 +211,15 @@ def test_compute_advantages_writes_normalized_array(tmp_path):
     a = r.arrays["advantage"]
     assert a.shape == (12,) and np.isfinite(a).all() and np.abs(a).max() <= 2.0
     assert "advantage" not in StoreReader(scripted).arrays
+
+
+def test_compute_advantages_default_zero_baseline_separates_success(tmp_path):
+    good = _write_store(tmp_path / "good", T=12, success=True, seed=1)
+    bad = _write_store(tmp_path / "bad", T=12, success=False, seed=2)
+    compute_advantages([good, bad])  # default: zero value baseline
+    a_good = StoreReader(good).arrays["advantage"]
+    a_bad = StoreReader(bad).arrays["advantage"]
+    assert a_good.mean() > a_bad.mean()
+    # explicit pred-value baseline uses recorded heads and gives a different result
+    compute_advantages([good, bad], use_pred_value=True)
+    assert not np.allclose(StoreReader(good).arrays["advantage"], a_good)
