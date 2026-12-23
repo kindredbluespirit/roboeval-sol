@@ -276,8 +276,8 @@ def main() -> int:
                    help="per-decay-steps sampling-share multiplier for older rollout rounds")
     p.add_argument("--rollout-decay-steps", type=int, default=1000,
                    help="optimizer steps between rollout-share decay steps")
-    p.add_argument("--scripted-decay", type=float, default=0.8,
-                   help="per-decay-steps sampling-share multiplier for older scripted stores")
+    p.add_argument("--scripted-decay", type=float, default=1.0,
+                   help="per-decay-steps sampling-share multiplier for older scripted stores (1.0 = no decay)")
     p.add_argument("--scripted-decay-steps", type=int, default=1000,
                    help="optimizer steps between scripted-share decay steps")
     p.add_argument("--norm-stats", type=Path, default=None,
