@@ -21,19 +21,22 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-22 ~11:35 EST)
 
-**RL v2 RUNNING (~2026-12-22 20:11 EST → step 142k+; ETA 160k ~22:12)** in
-`runs/liftpot_rl_130k_v2` (launched by user with `NOISE=0 ROLLOUT_WEIGHT=3
-TRAIN_STEPS=160000 DECAY_STEPS=0 LR=5e-6 scripts/run.sh up --task LiftPot --run
-runs/liftpot_rl_130k_v2 --rounds 60`; zero-baseline patch active). Processes:
-trainer 698010 (GPU 0), server 698017 (GPU 1 :8765), collector 698314. Original BC
-run `runs/liftpot_bc_2k_e2` frozen at `step_130000` (0.850; HF backup intact).
+**No training/RL jobs running.** RL v2 stopped via `run.sh down` at ~21:00 EST
+(trainer 698010, server 698017, collector 698314 all stopped); GPUs 0/1 free, port
+8765 free. `runs/liftpot_rl_130k_v2` stopped at `step_143000` (`LATEST`), pristine
+`step_130000` (0.850) still preserved in `runs/liftpot_bc_2k_e2` + hardlinks + HF.
+- RL v2 history (`runs/liftpot_rl_130k_v2`, launched 20:11 EST with `NOISE=0
+  ROLLOUT_WEIGHT=3 TRAIN_STEPS=160000 DECAY_STEPS=0 LR=5e-6`, zero-baseline patch
+  active). Processes were trainer 698010 (GPU 0), server 698017 (GPU 1 :8765),
+  collector 698314. Original BC run `runs/liftpot_bc_2k_e2` frozen at `step_130000`
+  (0.850; HF backup intact).
 - v2 rollout rounds 1–21 at NOISE=0: mostly 5–8/8 success early, but rounds
   17–21 (collected by ckpts 137k–139k) dropped to 3/8, 0/8, 2/8, 3/8, 5/8;
   rollout action loss 7.0 vs 0.37 scripted, grad norm ~39 at step 140k.
 - **v2 eval (20 seeds 2000000–2000019, pinned server): `step_135000` success
   0.800 / tp 0.887 / score 0.824 (near baseline 0.850); `step_140000` success
   **0.700** / tp 0.812 / score 0.729 — degrading again after 135k.** Stored in
-  `runs/liftpot_rl_130k_v2/eval/rl_135000` and `rl_140000`. Recommend stopping v2
+  `runs/liftpot_rl_130k_v2/eval/rl_135000` and `rl_140000`. Stopped at 143k (no eval beyond 140k); next is recipe rethink.
   (`scripts/run.sh down --task LiftPot --run runs/liftpot_rl_130k_v2`) unless the
   135k-level policy is useful; root cause of RL regression not yet fixed (RECAP
   rollout frames + neutral-token failures + high rollout action loss/grad noise
