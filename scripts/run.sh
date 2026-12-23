@@ -32,8 +32,11 @@ POLICIES="${POLICIES:-packbox stack rotatevalve liftpot lifttray cubehandover pi
 EPISODES="${EPISODES:-200}"
 COLLECT_EPISODES="${COLLECT_EPISODES:-4}"
 ROLLOUTS_PER_SEED="${ROLLOUTS_PER_SEED:-2}"
-NOISE="${NOISE:-0.01}"
+NOISE="${NOISE:-0.0}"
 CHUNK_EXEC="${CHUNK_EXEC:-5}"
+COLLECT_CHUNK_EXEC="${COLLECT_CHUNK_EXEC:-0}"
+USE_CFG="${USE_CFG:-0}"
+CFG_WEIGHT="${CFG_WEIGHT:-}"
 EVAL_EPISODES="${EVAL_EPISODES:-10}"
 EVAL_SEED_BASE="${EVAL_SEED_BASE:-2000000}"
 EVAL_GUI_EPISODES="${EVAL_GUI_EPISODES:-20}"
@@ -50,6 +53,7 @@ ROLLOUT_DECAY="${ROLLOUT_DECAY:-0.8}"
 ROLLOUT_DECAY_STEPS="${ROLLOUT_DECAY_STEPS:-1000}"
 SCRIPTED_WEIGHT="${SCRIPTED_WEIGHT:-1.0}"
 ROLLOUT_WEIGHT="${ROLLOUT_WEIGHT:-1.0}"
+ROLLOUT_SUCCESS_ONLY="${ROLLOUT_SUCCESS_ONLY:-0}"
 BETA1="${BETA1:-0.9}"
 BETA2="${BETA2:-0.95}"
 WARMUP_STEPS="${WARMUP_STEPS:-1000}"
@@ -85,10 +89,10 @@ if [[ -z "${SIM_PY:-}" ]]; then
   fi
 fi
 export ROOT RUN STORES PORT RESOLUTION CAMERAS FAMILIES POLICIES EPISODES
-export COLLECT_EPISODES ROLLOUTS_PER_SEED NOISE CHUNK_EXEC EVAL_EPISODES EVAL_SEED_BASE BATCH_SIZE LR TRAIN_STEPS
+export COLLECT_EPISODES ROLLOUTS_PER_SEED NOISE CHUNK_EXEC COLLECT_CHUNK_EXEC EVAL_EPISODES EVAL_SEED_BASE BATCH_SIZE LR TRAIN_STEPS
 export TASK
 export BC_STEPS BC_GATE_SUCCESS BC_GATE_TP REQUIRE_BC_GATE ROLLOUT_WINDOW ROLLOUT_DECAY ROLLOUT_DECAY_STEPS
-export SCRIPTED_WEIGHT ROLLOUT_WEIGHT
+export SCRIPTED_WEIGHT ROLLOUT_WEIGHT USE_CFG CFG_WEIGHT ROLLOUT_SUCCESS_ONLY
 export BETA1 BETA2 WARMUP_STEPS DECAY_STEPS MIN_LR
 export SAVE_EVERY LOG_EVERY REFRESH_EVERY TRAIN_GPU SERVE_GPU LOOP_ROUNDS LOOP_SLEEP SERVER_URL
 export EVAL_GUI_EPISODES EVAL_GUI_DISPLAY
@@ -195,7 +199,9 @@ Environment overrides (defaults):
   SCRIPTED_WEIGHT=$SCRIPTED_WEIGHT ROLLOUT_WEIGHT=$ROLLOUT_WEIGHT
   BETA1=$BETA1 BETA2=$BETA2 WARMUP_STEPS=$WARMUP_STEPS DECAY_STEPS=$DECAY_STEPS MIN_LR=$MIN_LR
   EPISODES=200 RESOLUTION=256 COLLECT_EPISODES=4 ROLLOUTS_PER_SEED=2
-  NOISE=0.01 CHUNK_EXEC=5 EVAL_EPISODES=10 EVAL_SEED_BASE=2000000 CAMERAS="$CAMERAS"
+  NOISE=0.0 CHUNK_EXEC=5 COLLECT_CHUNK_EXEC=0 USE_CFG=0 CFG_WEIGHT=""
+  EVAL_EPISODES=10 EVAL_SEED_BASE=2000000 CAMERAS="$CAMERAS"
+  ROLLOUT_SUCCESS_ONLY=0
   EVAL_GUI_EPISODES=$EVAL_GUI_EPISODES EVAL_GUI_DISPLAY=$EVAL_GUI_DISPLAY EVAL_GUI_OUT=""
   TASK="" (e.g. TASK=LiftPot for a one-task run; see --task)
   FAMILIES="$FAMILIES"
@@ -294,6 +300,8 @@ do_generate() {
 do_train() {
   local resume_from_args=()
   if [[ -n "${RESUME_FROM:-}" ]]; then resume_from_args=(--resume-from "$RESUME_FROM"); fi
+  local success_arg=()
+  if [[ "$ROLLOUT_SUCCESS_ONLY" == "1" ]]; then success_arg=(--rollout-success-only); fi
   if [[ $FG -eq 1 ]]; then
     log_section "$LOG_DIR/train.log" "train (fg)"
     env PYTHONPATH="$ROOT/src" CUDA_VISIBLE_DEVICES="$TRAIN_GPU" "$TRAIN_PY" "$ROOT/scripts/train.py" \
@@ -302,6 +310,7 @@ do_train() {
       --beta1 "$BETA1" --beta2 "$BETA2" --warmup-steps "$WARMUP_STEPS" --decay-steps "$DECAY_STEPS" --min-lr "$MIN_LR" \
       --rollout-window "$ROLLOUT_WINDOW" --rollout-decay "$ROLLOUT_DECAY" --rollout-decay-steps "$ROLLOUT_DECAY_STEPS" \
       --scripted-weight "$SCRIPTED_WEIGHT" --rollout-weight "$ROLLOUT_WEIGHT" \
+      "${success_arg[@]}" \
       --save-every "$SAVE_EVERY" --log-every "$LOG_EVERY" --refresh-every "$REFRESH_EVERY" \
       --resume "${resume_from_args[@]}" "$@" 2>&1 | tee -a "$LOG_DIR/train.log"
     return
@@ -314,6 +323,7 @@ do_train() {
     --beta1 "$BETA1" --beta2 "$BETA2" --warmup-steps "$WARMUP_STEPS" --decay-steps "$DECAY_STEPS" --min-lr "$MIN_LR" \
     --rollout-window "$ROLLOUT_WINDOW" --rollout-decay "$ROLLOUT_DECAY" --rollout-decay-steps "$ROLLOUT_DECAY_STEPS" \
     --scripted-weight "$SCRIPTED_WEIGHT" --rollout-weight "$ROLLOUT_WEIGHT" \
+    "${success_arg[@]}" \
     --save-every "$SAVE_EVERY" --log-every "$LOG_EVERY" --refresh-every "$REFRESH_EVERY" \
     --resume "${resume_from_args[@]}" "$@" >> "$LOG_DIR/train.log" 2>&1 < /dev/null &
   echo $! > "$(pid_file trainer)"
@@ -372,8 +382,10 @@ do_collect_round() {
     --families "${FAMILY_ARR[@]}"
     --episodes-per-family "$COLLECT_EPISODES" --rollouts-per-seed "$ROLLOUTS_PER_SEED"
     --seed-base "$seed_base" --noise "$NOISE"
-    --cameras "${CAMERA_ARR[@]}" --resolution "$RESOLUTION" --chunk-exec "$CHUNK_EXEC"
+    --cameras "${CAMERA_ARR[@]}" --resolution "$RESOLUTION" --chunk-exec "$COLLECT_CHUNK_EXEC"
   )
+  if [[ "$USE_CFG" == "1" ]]; then cmd+=(--use-cfg); fi
+  if [[ -n "$CFG_WEIGHT" ]]; then cmd+=(--cfg-weight "$CFG_WEIGHT"); fi
   if [[ -d "$out" ]]; then cmd+=(--overwrite); fi
   if [[ $# -gt 0 ]]; then cmd+=("$@"); fi
   log_section "$LOG_DIR/collect.log" "collect $round"
@@ -543,6 +555,8 @@ do_eval() {
     --cameras "${CAMERA_ARR[@]}" --resolution "$RESOLUTION" --chunk-exec "$CHUNK_EXEC"
     --overwrite
   )
+  if [[ "$USE_CFG" == "1" ]]; then cmd+=(--use-cfg); fi
+  if [[ -n "$CFG_WEIGHT" ]]; then cmd+=(--cfg-weight "$CFG_WEIGHT"); fi
   if [[ ${#ARGS[@]} -gt 0 ]]; then cmd+=("${ARGS[@]}"); fi
   mkdir -p "$RUN/eval" "$LOG_DIR"
   log_section "$LOG_DIR/eval.log" "eval $tag"
@@ -598,11 +612,14 @@ do_gui() {
     >/dev/null 2>&1 || true
   mkdir -p "$out"
   echo "GUI eval: $episodes episode(s), seeds $seed0..$((seed0 + episodes - 1)) -> $out (display $EVAL_GUI_DISPLAY)"
+  local -a cfg=()
+  if [[ "$USE_CFG" == "1" ]]; then cfg+=(--use-cfg); fi
+  if [[ -n "$CFG_WEIGHT" ]]; then cfg+=(--cfg-weight "$CFG_WEIGHT"); fi
   env -u MUJOCO_GL DISPLAY="$EVAL_GUI_DISPLAY" PYTHONPATH="$ROOT/src" \
     "$SIM_PY" "$ROOT/scripts/eval_gui.py" \
     --server "$SERVER_URL" --out "$out" --family "${FAMILY_ARR[0]}" \
     --episodes "$episodes" --seed0 "$seed0" --resolution "$RESOLUTION" \
-    --chunk-exec "$CHUNK_EXEC" "${args[@]}"
+    --chunk-exec "$CHUNK_EXEC" "${cfg[@]}" "${args[@]}"
 }
 
 do_status() {

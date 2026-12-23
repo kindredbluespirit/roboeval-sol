@@ -21,6 +21,7 @@ import os
 import argparse
 import json
 import logging
+import random
 import sys
 import time
 from pathlib import Path
@@ -54,11 +55,14 @@ from roboeval_sol.training.collate import (  # noqa: E402
 )
 
 
-def _count_frames(paths: list[Path]) -> int:
+def _count_frames(paths: list[Path], *, success_only: bool = False) -> int:
     n = 0
     for root in list_stores(paths):
         r = StoreReader(root, load_arrays=False)
-        n += len(r)
+        if success_only:
+            n += sum(int(e["length"]) for e in r.episodes if e.get("success", False))
+        else:
+            n += len(r)
     return n
 
 
@@ -153,6 +157,8 @@ def _build_dataset(
     scripted_weight: float,
     rollout_weight: float,
     rollout_decays: dict[str, float] | None = None,
+    rollout_success_only: bool = False,
+    scripted_force_active: bool = False,
 ) -> RoboEvalDataset:
     sources: list[StoreSource] = []
     if scripted_paths:
@@ -163,17 +169,24 @@ def _build_dataset(
             fixed_advantage=1.0,
             share=1.0,
             weight_scale=max(float(n), 1.0) * scripted_weight,
-            force_advantage_active=True,
+            # Ilia-style RECAP trains the neutral branch via stochastic neutral masking;
+            # force-active is kept only as a legacy/ablation option.
+            force_advantage_active=scripted_force_active,
         ))
     if rollout_paths:
         decays = rollout_decays or {}
         for p in rollout_paths:
-            n = _count_frames([p])
+            n = _count_frames([p], success_only=rollout_success_only)
+            if n <= 0:
+                log.info("skipping rollout source %s: no %s episodes", p.name,
+                         "successful" if rollout_success_only else "usable")
+                continue
             sources.append(StoreSource(
                 paths=(str(p),),
                 name=f"rollouts_{p.name}",
                 prioritized=True,
                 share=1.0,
+                success_only=rollout_success_only,
                 weight_scale=max(float(n), 1.0)
                 * rollout_weight
                 * float(decays.get(p.name, 1.0)),
@@ -227,6 +240,14 @@ def main() -> int:
     p.add_argument("--max-weight", type=float, default=20.0)
     p.add_argument("--scripted-weight", type=float, default=1.0)
     p.add_argument("--rollout-weight", type=float, default=1.0)
+    p.add_argument("--rollout-success-only", action="store_true",
+                   help="train only on successful episodes from rollout stores (clean first-stage RL data)")
+    p.add_argument("--scripted-force-active", action="store_true",
+                   help="legacy ablation: disable neutral advantage masking on scripted frames (default: off, Ilia-style)")
+    p.add_argument("--resume-optimizer", action=argparse.BooleanOptionalAction, default=True,
+                   help="restore optimizer + RNG state from optimizer_state.pt when resuming (default: on)")
+    p.add_argument("--save-optimizer-state", action=argparse.BooleanOptionalAction, default=True,
+                   help="write optimizer_state.pt next to each saved policy checkpoint (default: on)")
     p.add_argument("--load-vlm-weights", action=argparse.BooleanOptionalAction, default=True)
     p.add_argument("--log-every", type=int, default=10)
     p.add_argument("--save-every", type=int, default=1000)
@@ -316,6 +337,35 @@ def main() -> int:
     )
     algo = RECAPAlgorithm(policy, algo_cfg)
     algo.optimization_step = start_step
+    opt_state_path = (ckpt_before / "optimizer_state.pt") if ckpt_before is not None else None
+    if ckpt_before is not None and args.resume_optimizer and opt_state_path is not None and opt_state_path.exists():
+        state = torch.load(opt_state_path, map_location="cpu", weights_only=False)
+        algo.make_optimizers_and_scheduler()
+        algo.get_optimizers()["actor"].load_state_dict(state["optimizer"])
+        if "torch_rng" in state:
+            torch.set_rng_state(state["torch_rng"])
+        if "numpy_rng" in state:
+            np.random.set_state(state["numpy_rng"])
+        if "python_rng" in state:
+            random.setstate(state["python_rng"])
+        log.info("restored optimizer/RNG state from %s", opt_state_path)
+    elif ckpt_before is not None:
+        log.info("resuming without saved optimizer state (fresh AdamW moments)")
+
+    def _save_ckpt(step_value: int) -> Path:
+        ckpt = save_checkpoint(
+            policy, norm_stats, args.run / "policies" / f"step_{step_value:06d}", step=step_value
+        )
+        if args.save_optimizer_state:
+            opt = algo.get_optimizers().get("actor")
+            payload = {"step": int(step_value)}
+            if opt is not None:
+                payload["optimizer"] = opt.state_dict()
+            payload["torch_rng"] = torch.get_rng_state()
+            payload["numpy_rng"] = np.random.get_state()
+            payload["python_rng"] = random.getstate()
+            torch.save(payload, ckpt / "optimizer_state.pt")
+        return ckpt
 
     def refresh(step_now: int, tag: str) -> tuple[RoboEvalDataset, object]:
         if args.bc_only:
@@ -341,6 +391,8 @@ def main() -> int:
             scripted_weight=args.scripted_weight,
             rollout_weight=args.rollout_weight,
             rollout_decays=decays_now,
+            rollout_success_only=args.rollout_success_only,
+            scripted_force_active=args.scripted_force_active,
         )
         loader = _make_iterator(dataset, args.batch_size, args.num_workers, args.seed + start_step)
         # infinite batch iterator
@@ -355,7 +407,10 @@ def main() -> int:
             mix.append("rollouts=off(bc-only)")
         else:
             for p in rounds_now:
-                mix.append(f"{p.name}={_count_frames([p])}f x{decays_now.get(p.name, 1.0):.2f}")
+                mix.append(
+                    f"{p.name}={_count_frames([p], success_only=args.rollout_success_only)}f"
+                    f" x{decays_now.get(p.name, 1.0):.2f}"
+                )
         msg = (
             f"[data] {tag}: dataset {len(dataset)} frames "
             f"({len(scripted_roots)} scripted stores, {len(rounds_now)} rollout rounds), "
@@ -371,7 +426,7 @@ def main() -> int:
     sig = _round_signature([] if args.bc_only else _completed_rounds(rollout_dir))
     # make an initial checkpoint so a parallel collector can start immediately
     if ckpt_before is None:
-        ckpt0 = save_checkpoint(policy, norm_stats, args.run / "policies" / "step_000000", step=0)
+        ckpt0 = _save_ckpt(0)
         publish_latest(args.run, ckpt0)
         log.info("saved initial checkpoint %s", ckpt0)
 
@@ -411,9 +466,7 @@ def main() -> int:
                 f.write(json.dumps(line) + "\n")
             last_log_step = step
         if args.save_every > 0 and (step % args.save_every == 0 or step == args.steps):
-            ckpt = save_checkpoint(
-                policy, norm_stats, args.run / "policies" / f"step_{step:06d}", step=step
-            )
+            ckpt = _save_ckpt(step)
             publish_latest(args.run, ckpt)
             log.info("saved checkpoint %s", ckpt)
     log.info("done: %d steps in %.1fs", args.steps, time.time() - t0)

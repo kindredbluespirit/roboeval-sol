@@ -37,6 +37,8 @@ def main():
     ap.add_argument('--variation', default=None)
     ap.add_argument('--resolution', type=int, default=256)
     ap.add_argument('--chunk-exec', type=int, default=5)
+    ap.add_argument('--use-cfg', action='store_true')
+    ap.add_argument('--cfg-weight', type=float, default=None)
     ap.add_argument('--max-steps', type=int, default=0)
     ap.add_argument('--out', type=Path, default=None,
                     help='output directory for summary.json (default: runs/<family>/eval/gui_...)')
@@ -114,6 +116,10 @@ def main():
                     'task_id': TASK_TO_ID[family],
                     'episode_step': int(t),
                 }
+                if args.use_cfg:
+                    payload['use_cfg'] = True
+                if args.cfg_weight is not None:
+                    payload['cfg_weight'] = float(args.cfg_weight)
                 resp = act(payload)
                 chunk = np.asarray(resp['actions_env'], np.float32)
                 n_exec = args.chunk_exec if args.chunk_exec > 0 else len(chunk)

@@ -109,7 +109,8 @@ class PolicyServer:
             return 0
 
     def act(self, req: dict) -> dict:
-        self.reload_if_new()
+        # Checkpoint reloads are pinned to /health and /reload (start of an eval/collect
+        # round), never between actions, so one episode cannot mix two policies.
         with self.lock:
             policy = self.policy
             stats = self.norm_stats
@@ -136,11 +137,14 @@ class PolicyServer:
                 arr = _decode_image(data)
                 batch[f"observation.images.{mk}"] = torch.from_numpy(arr)[None].to(device)
             use_cfg = req.get("use_cfg")
+            cfg_weight = req.get("cfg_weight")
+            cfg_kwargs = {}
+            if use_cfg is not None:
+                cfg_kwargs["use_cfg"] = bool(use_cfg)
+            if cfg_weight is not None:
+                cfg_kwargs["cfg_weight"] = float(cfg_weight)
             with torch.inference_mode():
-                actions, preds = policy.predict_action_chunk_with_preds(
-                    batch,
-                    **({"use_cfg": bool(use_cfg)} if use_cfg is not None else {}),
-                )
+                actions, preds = policy.predict_action_chunk_with_preds(batch, **cfg_kwargs)
             actions = actions[0].detach().float().cpu().numpy()  # [H,14] normalised cumulative model actions
             if stats is not None:
                 actions = stats.unnormalize_action(actions)

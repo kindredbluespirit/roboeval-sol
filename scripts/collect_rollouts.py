@@ -156,6 +156,10 @@ def main() -> int:
     p.add_argument("--max-steps", type=int, default=0, help="optional cap for smoke runs")
     p.add_argument("--overwrite", action="store_true")
     p.add_argument("--jpeg-quality", type=int, default=95)
+    p.add_argument("--use-cfg", action="store_true",
+                   help="enable classifier-free guidance on the advantage token")
+    p.add_argument("--cfg-weight", type=float, default=None,
+                   help="CFG scale when --use-cfg is set (policy config default if omitted)")
     p.add_argument("--timeout", type=float, default=300.0)
     a = p.parse_args()
 
@@ -175,6 +179,7 @@ def main() -> int:
         cameras=a.cameras,
         fps=20,
         info={"source": "rollout", "resolution": a.resolution, "noise": a.noise,
+              "use_cfg": bool(a.use_cfg), "cfg_weight": a.cfg_weight,
               "checkpoint": client.last_checkpoint, "policy_step": client.last_step,
               "server": a.server},
     )
@@ -240,6 +245,10 @@ def main() -> int:
                             "task_id": TASK_TO_ID[family],
                             "episode_step": int(t),
                         }
+                        if a.use_cfg:
+                            req["use_cfg"] = True
+                        if a.cfg_weight is not None:
+                            req["cfg_weight"] = float(a.cfg_weight)
                         resp = client.act(req)
                         latest_pred = {
                             "success_pred": resp.get("pred_success", 0.0),
@@ -256,10 +265,13 @@ def main() -> int:
                         pred_stage[-1] = np.asarray(list(latest_pred["stage_pred"])[:5], np.float32)
                         pred_togo[-1] = np.asarray(list(latest_pred["togo_pred"])[:11], np.float32)
                     action = np.asarray(pending.pop(0), np.float32).copy()
+                    # Record the clean policy action as the regression target; any
+                    # exploration noise is applied only to the executed action.
+                    clean_action = np.clip(action, env.action_space.low, env.action_space.high)
                     if a.noise > 0:
                         action[:12] += rng.normal(0.0, a.noise, 12).astype(np.float32)
                     action = np.clip(action, env.action_space.low, env.action_space.high)
-                    actions.append(action)
+                    actions.append(clean_action)
                     obs, _, terminated, truncated, info_final = env.step(action)
                     t += 1
                     if env.success:

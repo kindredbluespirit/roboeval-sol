@@ -223,3 +223,26 @@ def test_compute_advantages_default_zero_baseline_separates_success(tmp_path):
     # explicit pred-value baseline uses recorded heads and gives a different result
     compute_advantages([good, bad], use_pred_value=True)
     assert not np.allclose(StoreReader(good).arrays["advantage"], a_good)
+
+
+def test_dataset_rollout_success_only_zeroes_failed_episode_weights(tmp_path):
+    scripted = _write_store(tmp_path / "scripted", T=6, source="scripted", seed=10)
+    failed = _write_store(tmp_path / "failed", T=12, source="rollout", seed=11, success=False,
+                          advantage=np.zeros(12, np.float32))
+    ok = _write_store(tmp_path / "ok", T=8, source="rollout", seed=12, success=True,
+                      advantage=np.zeros(8, np.float32))
+    stats = compute_norm_stats([scripted], max_frames=100, max_action_chunks=10)
+    ds = RoboEvalDataset(
+        sources=[
+            StoreSource(paths=(str(scripted),), name="scripted", fixed_advantage=1.0, weight_scale=6.0),
+            StoreSource(paths=(str(failed), str(ok)), name="rollouts", prioritized=True,
+                        success_only=True, weight_scale=8.0),
+        ],
+        norm_stats=stats,
+        use_value_targets=True,
+    )
+    # scripted 6 + failed 12 + ok 8; failed frames have zero sampling weight
+    assert len(ds) == 26
+    assert np.all(ds.weights[6:18] == 0.0)
+    assert np.all(ds.weights[18:26] > 0.0)
+    assert ds.weights.sum() == pytest.approx(1.0)
