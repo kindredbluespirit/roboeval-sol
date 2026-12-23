@@ -36,12 +36,11 @@
 - **v2 eval (20 seeds 2000000–2000019, pinned server): `step_135000` success
   0.800 / tp 0.887 / score 0.824 (near baseline 0.850); `step_140000` success
   **0.700** / tp 0.812 / score 0.729 — degrading again after 135k.** Stored in
-  `runs/liftpot_rl_130k_v2/eval/rl_135000` and `rl_140000`. Stopped at 143k (no eval beyond 140k); next is recipe rethink.
-  (`scripts/run.sh down --task LiftPot --run runs/liftpot_rl_130k_v2`) unless the
-  135k-level policy is useful; root cause of RL regression not yet fixed (RECAP
-  rollout frames + neutral-token failures + high rollout action loss/grad noise
-  and coverage of pred heads still suspect; reducing weight/noise/zero-baseline
-  only slowed it).
+  `runs/liftpot_rl_130k_v2/eval/rl_135000` and `rl_140000`. Stopped at 143k
+  (no eval beyond 140k); next is a recipe rethink. Root cause of RL regression
+  not yet fixed (RECAP rollout frames + neutral-token failures + high rollout
+  action loss/grad noise and coverage of pred heads still suspect; reducing
+  weight/noise/zero-baseline only slowed it).
 - **RL v1 FAILED — EVAL REGRESSION (keep for history):** `runs/liftpot_rl_130k`
   launched from `step_130000` with `TRAIN_STEPS=160000 DECAY_STEPS=160000 LR=5e-5
   ROLLOUT_WEIGHT=12` (first rounds at `NOISE=0.01` were 0/32 success = all-fail,
