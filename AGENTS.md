@@ -21,7 +21,15 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-23 ~01:00 EST)
 
-**No jobs running; GPUs/port 8765 free; all trainers/servers/collectors stopped.**
+**ACTIVE: clean RL v3 continuation 160k→200k** in `runs/liftpot_rl_clean_v3`
+(launched ~03:00 EST; same recipe `REQUIRE_BC_GATE=0 NOISE=0
+ROLLOUT_SUCCESS_ONLY=1 SCRIPTED_FORCE_ACTIVE=1 COLLECT_CHUNK_EXEC=0
+ROLLOUT_WEIGHT=3 LR=2.5e-6 TRAIN_STEPS=200000 DECAY_STEPS=0`, resumes 160k with
+optimizer_state; 40k steps ~2.6 h; trainer pid in `.../trainer.pid`, log
+`.../logs/train.log`; server GPU1 :8765 + collector loop running, rounds continue
+from 60). Disk 914 GB free. Goal: user-requested plateau evidence; after trainer
+finishes stop jobs and eval 170k/180k/190k/200k on the same 70 seeds
+(`runs/liftpot_rl_clean_v3/eval/`).
 **Clean RL v3 plateaued at 150k/160k — 150k is nominal best (62/70 success,
 0.939 tp, 0.900 score).** Continued 150k→160k (2,350 s, 59 completed rollout
 rounds total / ~80% rollout success, no collapse). 160k eval on same 70 seeds:
