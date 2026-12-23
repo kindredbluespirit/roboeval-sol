@@ -21,15 +21,13 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-23 ~01:00 EST)
 
-**ACTIVE: RL v5b fixing scripted-decay collapse** — `runs/liftpot_rl_v5b_scripted`,
-launched ~16:55 EST, seeded from clean_v3 150k, same clean recipe + clean store
-root `data/stores/tasks/liftpot_clean` now 4 stores / 176,132f: `liftpot` 77,628f
-(0-999), `liftpot_seeds1000_clean` 73,721f (950 eps, official 1000-1049 pruned out
-of legacy seeds1000 store), `liftpot_g0001_plain` 15,636f, `liftpot_g0001_inject`
-9,147f; zero official overlap. `SSCRIPTED_DECAY` fixed default 1.0 (off) in train.py
-(commit `7755419`) and passed from run.sh. 150k→160k (~41 min); trainer pid in
-`.../trainer.pid`, log `.../logs/train.log`; server/collector running. Goal: eval
-160k on 70 seeds vs clean_v3 160k 0.886/0.925/0.897.
+**RL v5b training DONE; 70-seed eval active.** `runs/liftpot_rl_v5b_scripted`
+150k→160k, 2,462 s / 41 min, 35 rounds / 211/280=75.4% rollout success; scripted
+mix log at end `liftpot 77,628f x1.00, liftpot_seeds1000_clean 73,721f x1.00,
+liftpot_g0001_plain 15,636f x1.00, liftpot_g0001_inject 9,147f x1.00` (decay fixed),
+dataset 182,027f. All jobs stopped except direct eval server (bg script kills it).
+Eval tags `runs/liftpot_rl_v5b_scripted/eval/v5b_scripted_160000_{std20,extra30,fresh20}`
+vs clean_v3 160k 0.886/0.925/0.897, v5 0.700.
 **RL v5 FAILED due to scripted-decay bug**: `runs/liftpot_rl_v5_scripted` 160k
 70-seed eval: **49/70 = 0.700 success, 0.821 tp, 0.734 score** (std20 0.65,
 extra30 0.767, fresh20 0.65) vs clean_v3 160k 0.886/0.925/0.897. Logs show
