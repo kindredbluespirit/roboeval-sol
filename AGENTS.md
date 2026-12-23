@@ -22,17 +22,19 @@
 ## LIVE STATUS / NEXT STEPS (2026-12-23 ~01:00 EST)
 
 **No jobs running; GPUs/port 8765 free; all servers/trainers/collectors stopped.**
-**Best checkpoints (statistically tied; keep both, nominal best `ctrl 135k`):**
-- `runs/liftpot_bc_2k_e2/policies/step_130000` (original BC) — 70-seed eval over
-  2000000-2019 + 2000020-2049 + 2000100-2019: success **0.757**, tp **0.857**,
-  score **0.785** (20-seed standard alone was 0.850).
-- `runs/liftpot_bc_ctrl/policies/step_135000` (5k more BC from 130k, LR 2.5e-6,
-  force-active ON, optimizer_state.pt included) — same 70 seeds: success **0.771**,
-  tp **0.864**, score **0.798** (54/70 vs 53/70 successes: tied within noise).
-  **The 20-seed 0.950/0.975/0.957 was seed-set luck**: on fresh seeds
-  2000100-2019 both 130k and 135k scored 0.65/0.775/0.685; on extra 30 seeds
-  2000020-2049 130k=0.767 and 135k=0.733. Use 50+ seeds or multiple seed sets for
-  any future model comparison; never trust a single 20-seed eval.
+**Best checkpoints — 3-way comparison on same 70 seeds** (std 2000000-2019 +
+extra 2000020-2049 + fresh 2000100-2019):
+| checkpoint | success | tp | score |
+|---|---|---|---|
+| `runs/liftpot_bc_2k_e2/policies/step_130000` (BC) | 53/70 = **0.757** | 0.857 | 0.785 |
+| `runs/liftpot_bc_ctrl/policies/step_135000` (BC+5k) | 54/70 = **0.771** | 0.864 | 0.798 |
+| `runs/liftpot_rl_clean_v3/policies/step_140000` (clean RL) | 57/70 = **0.814** | 0.886 | 0.835 |
+- Clean RL 140k has the best point estimate, but it's **not statistically
+  significant**: paired vs 135k = 13 wins / 10 losses / 47 ties (McNemar p~0.7);
+  per seed-set: std20 0.90 vs 0.95, extra30 0.70 vs 0.733, fresh20 0.90 vs 0.65.
+  Directionally positive and no collapse; would need more seeds (e.g. 200+) to
+  confirm. Keep all three; `runs/liftpot_bc_ctrl/policies/LATEST` is the worse 140000
+  BC checkpoint (0.80 std20), serve explicit dirs. **Never decide on 20 seeds alone.**
 
 **Completed experiments / findings (2025-12-22 night):**
 - **Neutral-BC + CFG (negative)**: `runs/liftpot_bc_neutral` (130k→135k, LR 5e-6,
@@ -44,12 +46,13 @@
   (`runs/liftpot_bc_ctrl` 140000) degraded to 0.80 on standard 20 → stop at 135k;
   `runs/liftpot_bc_ctrl` LATEST is 140000 (worse) — serve/eval the explicit
   `policies/step_135000` directory if using best; `bc_gate.json` is for 135000.
-- **Clean RL v3 (no gain)**: `runs/liftpot_rl_clean_v3` 135k→140k, 1,224 s,
+- **Clean RL v3**: `runs/liftpot_rl_clean_v3` 135k→140k, 1,224 s,
   `NOISE=0 ROLLOUT_SUCCESS_ONLY=1 SCRIPTED_FORCE_ACTIVE=1 COLLECT_CHUNK_EXEC=0
   ROLLOUT_WEIGHT=3 LR=2.5e-6`; 18 rounds / 115/144=80% rollout success; rollout
-  action loss ~0.065 vs 0.024 scripted (no collapse, unlike v2's 7.0). Eval 20-seed
-  standard 140k=0.900/0.9625/0.918 vs BC 135k 0.950/0.975/0.957 (1 episode
-  difference; not an improvement, and not measured on 70 seeds).
+  action loss ~0.065 vs 0.024 scripted (no collapse, unlike v2's 7.0). 70-seed:
+  57/70 = 0.814/0.886/0.835 (see table above; best point estimate but weak evidence
+  vs BC 135k). Eval files `runs/liftpot_rl_clean_v3/eval/{clean_v3_140k_nocfg,
+  rl_v3_140k_extra30,rl_v3_140k_fresh20}`.
 - **Inference CHUNK_EXEC sweep on 135k (20 standard seeds)**: 5=0.950 (best),
   10=0.900, 3=0.600, 0=0.900; keep CHUNK_EXEC=5.
 - Code commits now on `data-training-pipeline`: `7c16ce7` clean-recipe features
