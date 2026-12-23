@@ -21,13 +21,24 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-23 ~01:00 EST)
 
-**RL v5b training DONE; 70-seed eval active.** `runs/liftpot_rl_v5b_scripted`
-150k→160k, 2,462 s / 41 min, 35 rounds / 211/280=75.4% rollout success; scripted
-mix log at end `liftpot 77,628f x1.00, liftpot_seeds1000_clean 73,721f x1.00,
-liftpot_g0001_plain 15,636f x1.00, liftpot_g0001_inject 9,147f x1.00` (decay fixed),
-dataset 182,027f. All jobs stopped except direct eval server (bg script kills it).
-Eval tags `runs/liftpot_rl_v5b_scripted/eval/v5b_scripted_160000_{std20,extra30,fresh20}`
-vs clean_v3 160k 0.886/0.925/0.897, v5 0.700.
+**No jobs running; GPUs/port 8765 free; all trainers/servers/collectors stopped.**
+**RL v5b DONE — no gain; fresh plain+inject data as currently weighted did not beat
+clean_v3.** `runs/liftpot_rl_v5b_scripted` 150k→160k (2,462 s, 35 rounds /
+211/280=75.4% rollout success, decay fixed x1.00 for all 4 scripted stores /
+182,027f dataset). 70-seed eval: **56/70 = 0.800 success, 0.836 tp, 0.809 score**
+(std20 0.75, extra30 0.867, fresh20 0.75) vs clean_v3 160k 62/70=0.886/0.925/0.897
+and 150k 62/70=0.886/0.939/0.900. Paired vs v3_160: 4 wins / 10 losses (p~0.18);
+vs v3_150: 5/11 (p~0.21) — worse directionally, not significant at 70 seeds.
+Still better than broken v5 (0.700). Clean store root now 176,132f across 4 stores
+(`liftpot`, `liftpot_seeds1000_clean` [950 eps, official pruned], g0001_plain,
+g0001_inject), zero official overlap. Best checkpoints remain clean_v3
+`step_150000` (score/tp) and `step_160000` (equal success).
+Possible reasons new data hurt: inject recovery frames were labelled fixed
+advantage +1 with force-active like normal scripted demos (recovery open/rise
+trajectories might distort action policy), and/or plain/inject stores diluted the
+clean base distribution; needs ablation (plain-only vs inject-only vs lower inject
+weight; BC-only sanity on new data) before trusting this flywheel. Eval files
+`runs/liftpot_rl_v5b_scripted/eval/v5b_scripted_160000_*`.
 **RL v5 FAILED due to scripted-decay bug**: `runs/liftpot_rl_v5_scripted` 160k
 70-seed eval: **49/70 = 0.700 success, 0.821 tp, 0.734 score** (std20 0.65,
 extra30 0.767, fresh20 0.65) vs clean_v3 160k 0.886/0.925/0.897. Logs show
