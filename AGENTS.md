@@ -48,11 +48,22 @@
     action loss dropped to ~0.05. Leftover partial `round_0005` dir (no DONE, ignored)
     will be overwritten when the loop reaches it.
 - Monitor: `scripts/run.sh status --task LiftPot --run runs/liftpot_rl_130k`; trainer
-  log shows `[data] refresh@<step>` mix lines. ETA (at ~4.1 steps/s) finish
-  `step_160000` ~**21:03 EST**. Eval checkpoints at ~135k/140k:
-  `EVAL_EPISODES=20 scripts/run.sh eval --task LiftPot --run runs/liftpot_rl_130k rl_140k`.
-  Remember to stop the collector loop when the trainer finishes (it keeps going to
-  round 100).
+  log shows `[data] refresh@<step>` mix lines. Remember to stop the collector loop
+  when the trainer finishes (it keeps going to round 100).
+- **RL EVAL REGRESSION (2026-12-22 ~19:50 EST): STOP THIS RUN.** Eval (20 seeds
+  2000000-2000019, pinned server per checkpoint):
+  - `step_130000` baseline: success **0.850**, tp 0.925, score 0.868
+  - `step_135000` (`eval/rl_135000`): success **0.400**, tp 0.650, score 0.463
+  - `step_140000` (`eval/rl_140000`): success **0.550**, tp 0.675, score 0.582
+  Rollout success at noise 0.002 was only ~35% per round (vs ~75-85% at noise 0),
+  and rollout action loss spiked 4.6 vs ~0.3 scripted; likely causes: ~30% rollout
+  share (`ROLLOUT_WEIGHT=12`) of mostly-failing/noisy trajectories with neutral-token
+  failure frames, random-init `pred_success/pred_stage` value baseline corrupting GAE
+  advantages, and LR ~6e-6. Trainer was at step ~142.5k with 13+ rounds; recommend
+  `scripts/run.sh down --task LiftPot --run runs/liftpot_rl_130k`, keep pristine
+  `step_130000` (in BC run + hardlink + HF backup), and restart a clean run with
+  lower rollout weight (e.g. 2-4), noise ~0.0005-0.001 or 0, and fixed baseline
+  (zero/outcome-based advantage or train aux heads first).
 - **RL seed run `runs/liftpot_rl_130k`**: clean run dir seeded from the 0.85
   checkpoint: `policies/step_130000` (hardlink copy of
   `runs/liftpot_bc_2k_e2/policies/step_130000`), `bc_gate.json` (passed, matches
