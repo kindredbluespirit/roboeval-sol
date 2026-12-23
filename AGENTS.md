@@ -30,17 +30,21 @@ Finding: do NOT use neutral dropout on this model; more low-LR BC with active
 conditioning improved 0.85→0.95. (Neutral run differed in both neutral dropout and LR
 5e-6 vs 2.5e-6, so LR vs neutral is confounded; force-active + 2.5e-6 is the proven combo.)
 
-**ACTIVE: clean RL v3** — `runs/liftpot_rl_clean_v3`, launched ~22:50 EST with
-`NOISE=0 ROLLOUT_SUCCESS_ONLY=1 SCRIPTED_FORCE_ACTIVE=1 COLLECT_CHUNK_EXEC=0
-ROLLOUT_WEIGHT=3 SCRIPTED_WEIGHT=1 ROLLOUT_WINDOW=6 ROLLOUT_DECAY=0.8
-TRAIN_STEPS=140000 DECAY_STEPS=0 LR=2.5e-6 TASK=LiftPot scripts/run.sh up --task
-LiftPot --run runs/liftpot_rl_clean_v3 --rounds 60`. Seeded from ctrl step_135000
-(hardlink incl. optimizer_state.pt, LATEST, bc_gate, eval ref). Trainer pid in
-`runs/liftpot_rl_clean_v3/trainer.pid`, log `.../logs/train.log`; server GPU1 :8765,
-collector loop running (stop with `run.sh down`). Goal: 135k→140k clean success-only
-rollout training, eval 20 seeds at 140k; if it doesn't beat 0.950 stop/revisit.
-- Code commit `36d3ffd` exposes `SCRIPTED_FORCE_ACTIVE` in run.sh; `73d3e52` makes
-wrapper default force-active ON.
+**Clean RL v3 DONE — no clear gain over BC 135k.** `runs/liftpot_rl_clean_v3`
+(135k→140k, 1,224 s, `NOISE=0 ROLLOUT_SUCCESS_ONLY=1 SCRIPTED_FORCE_ACTIVE=1
+COLLECT_CHUNK_EXEC=0 ROLLOUT_WEIGHT=3 LR=2.5e-6`, 18 clean rounds / 115/144 success
+= 80%; rollout action loss ~0.065 vs 0.024 scripted, no collapse). Eval 20 seeds
+`clean_v3_140k_nocfg`: success **0.900**, tp **0.9625**, score **0.918** vs BC 135k
+**0.950/0.975/0.957** (difference 1 episode, within eval noise, but no improvement).
+All RL processes stopped; server stopped. Keep `runs/liftpot_rl_clean_v3` for data.
+- **ACTIVE: BC continuation 135k→140k** in `runs/liftpot_bc_ctrl` (same checkpoint
+dir, optimizer_state restored, LR 2.5e-6, force-active ON, 5k steps ~20 min; trainer
+pid in `runs/liftpot_bc_ctrl/trainer.pid`, log `runs/liftpot_bc_ctrl/logs/train.log`).
+Goal: test whether more low-LR BC keeps improving beyond 0.950 (130k→135k did
+0.85→0.95). Eval 140k vs 135k; keep best checkpoint.
+- Code commits: `36d3ffd` SCRIPTED_FORCE_ACTIVE in run.sh; `73d3e52` wrapper default
+force-active ON; `7c16ce7` clean-recipe features (success-only rollouts, clean labels,
+optimizer state, pinned reload, CFG flags).
 
 **Prior neutral-BC + CFG experiment DONE (negative; best now ctrl 135k 0.950).**
 **Neutral-BC + CFG experiment DONE (negative result; best checkpoint remains
