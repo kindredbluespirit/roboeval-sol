@@ -21,7 +21,19 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-22 ~21:50 EST)
 
-**No training/RL jobs running.** All processes stopped; GPUs/port free.
+**ACTIVE: BC-only drift control** — `runs/liftpot_bc_ctrl`, launched ~22:20 EST:
+`RESUME_FROM=$PWD/runs/liftpot_bc_2k_e2/policies/step_130000 BC_STEPS=135000
+BC_DECAY_STEPS=0 LR=2.5e-6 SCRIPTED_FORCE_ACTIVE=1 TASK=LiftPot scripts/run.sh bc
+--task LiftPot --run runs/liftpot_bc_ctrl`. Purpose: isolate fresh-AdamW/LR resume
+drift from neutral-dropout effect (5k steps, force-active ON, LR 2.5e-6; trainer pid in
+`runs/liftpot_bc_ctrl/trainer.pid`, log `runs/liftpot_bc_ctrl/logs/train.log`, server
+will start on GPU1 :8765 after first ckpt). Next: eval 20 seeds vs 130k baseline;
+if control holds ~0.85, launch clean small RL with `NOISE=0 ROLLOUT_SUCCESS_ONLY=1
+SCRIPTED_FORCE_ACTIVE=1 ROLLOUT_WEIGHT~1-3 COLLECT_CHUNK_EXEC=0` from 130k.
+- Code commit `36d3ffd` exposes `SCRIPTED_FORCE_ACTIVE` in run.sh (passes
+`--scripted-force-active`).
+
+**Prior neutral-BC + CFG experiment DONE (negative; best still `step_130000` 0.850).**
 **Neutral-BC + CFG experiment DONE (negative result; best checkpoint remains
 `step_130000` in `runs/liftpot_bc_2k_e2` at 0.850).** Ran `runs/liftpot_bc_neutral`:
 BC-only continuation 130k→135k (5k steps, 1,178 s, scripted only, neutral dropout ON,
