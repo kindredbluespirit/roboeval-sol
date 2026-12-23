@@ -63,7 +63,7 @@ TAG="$(printf 'g%04d' "$GEN")"
 PLAIN_START=$((S0 + 200000 + GEN * 10000))
 INJECT_START=$((120000000 + FI * 1000000 + GEN * 20000))
 EXTRA=()
-[[ "$OVERWRITE" == "1" ]] && EXTRA+=(--overwrite)
+if [[ "$OVERWRITE" == "1" ]]; then EXTRA+=(--overwrite); fi
 echo "$(date -Is) scripted round gen=$GEN task=$TASK policy=$POLICY plain=$PLAIN inject=$INJECT stores=$STORES"
 if [[ "$PLAIN" -gt 0 ]]; then
   env PYTHONPATH="$ROOT/src" MUJOCO_GL=egl \
