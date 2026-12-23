@@ -19,35 +19,49 @@
   below over rediscovering the pipeline.
 - Report the result/plan directly; keep intermediate tool output minimal.
 
-## LIVE STATUS / NEXT STEPS (2026-12-22 ~21:50 EST)
+## LIVE STATUS / NEXT STEPS (2026-12-23 ~01:00 EST)
 
-**NEW BEST: `runs/liftpot_bc_ctrl/policies/step_135000` = success 0.950 / tp 0.975 /
-score 0.957** (20 seeds 2000000-2019, eval `runs/liftpot_bc_ctrl/eval/ctrl_135k_nocfg`;
-1 failure seed 2000015). BC-only continuation 130k→135k at LR 2.5e-6 + scripted
-force-active ON (5k steps, 1,139 s; fresh AdamW since 130k had no optimizer_state.pt,
-but 135k checkpoint now includes `optimizer_state.pt`). `bc_gate.json` written passed.
-Finding: do NOT use neutral dropout on this model; more low-LR BC with active
-conditioning improved 0.85→0.95. (Neutral run differed in both neutral dropout and LR
-5e-6 vs 2.5e-6, so LR vs neutral is confounded; force-active + 2.5e-6 is the proven combo.)
+**No jobs running; GPUs/port 8765 free; all servers/trainers/collectors stopped.**
+**Best checkpoints (statistically tied; keep both, nominal best `ctrl 135k`):**
+- `runs/liftpot_bc_2k_e2/policies/step_130000` (original BC) — 70-seed eval over
+  2000000-2019 + 2000020-2049 + 2000100-2019: success **0.757**, tp **0.857**,
+  score **0.785** (20-seed standard alone was 0.850).
+- `runs/liftpot_bc_ctrl/policies/step_135000` (5k more BC from 130k, LR 2.5e-6,
+  force-active ON, optimizer_state.pt included) — same 70 seeds: success **0.771**,
+  tp **0.864**, score **0.798** (54/70 vs 53/70 successes: tied within noise).
+  **The 20-seed 0.950/0.975/0.957 was seed-set luck**: on fresh seeds
+  2000100-2019 both 130k and 135k scored 0.65/0.775/0.685; on extra 30 seeds
+  2000020-2049 130k=0.767 and 135k=0.733. Use 50+ seeds or multiple seed sets for
+  any future model comparison; never trust a single 20-seed eval.
 
-**Clean RL v3 DONE — no clear gain over BC 135k.** `runs/liftpot_rl_clean_v3`
-(135k→140k, 1,224 s, `NOISE=0 ROLLOUT_SUCCESS_ONLY=1 SCRIPTED_FORCE_ACTIVE=1
-COLLECT_CHUNK_EXEC=0 ROLLOUT_WEIGHT=3 LR=2.5e-6`, 18 clean rounds / 115/144 success
-= 80%; rollout action loss ~0.065 vs 0.024 scripted, no collapse). Eval 20 seeds
-`clean_v3_140k_nocfg`: success **0.900**, tp **0.9625**, score **0.918** vs BC 135k
-**0.950/0.975/0.957** (difference 1 episode, within eval noise, but no improvement).
-All RL processes stopped; server stopped. Keep `runs/liftpot_rl_clean_v3` for data.
-- **BC continuation 135k→140k DONE — degraded, peak is 135k.** `runs/liftpot_bc_ctrl`
-140000 eval (`eval/ctrl_140k_nocfg`): success **0.800**, tp **0.8625**, score **0.818**
-vs 135k **0.950/0.975/0.957**. So low-LR BC overshot after 135k; keep 135k as best.
-- **ACTIVE: inference sweep on best ctrl 135k** (server pinned to
-`runs/liftpot_bc_ctrl/policies/step_135000`, pid `runs/liftpot_bc_ctrl/server_135k.pid`
-on :8765, log `server_135k.log`): evaluating CHUNK_EXEC=10, 3, 0 (baseline 5 = 0.950)
-on 20 seeds 2000000-2019; logs `eval_ce{10,3,0}.log`, tags `ctrl_135k_ce*`. Stop:
-`kill $(cat runs/liftpot_bc_ctrl/server_135k.pid)`.
-- Code commits: `36d3ffd` SCRIPTED_FORCE_ACTIVE in run.sh; `73d3e52` wrapper default
-force-active ON; `7c16ce7` clean-recipe features (success-only rollouts, clean labels,
-optimizer state, pinned reload, CFG flags).
+**Completed experiments / findings (2025-12-22 night):**
+- **Neutral-BC + CFG (negative)**: `runs/liftpot_bc_neutral` (130k→135k, LR 5e-6,
+  neutral dropout ON) 20-seed standard: nocfg 0.750, cfg1.5 0.700, cfg3 0.650,
+  cfg5 0.750 (tp 0.81-0.84, score 0.70-0.78); CFG doesn't help this model and
+  neutral dropout hurt. Don't retrain neutral/CFG without new evidence.
+- **BC continuation 130k→135k (force-active, LR 2.5e-6)**: improved standard 20-seed
+  to 0.950 (eval `ctrl_135k_nocfg`) but 70-seed result ties 130k (above). 135k→140k
+  (`runs/liftpot_bc_ctrl` 140000) degraded to 0.80 on standard 20 → stop at 135k;
+  `runs/liftpot_bc_ctrl` LATEST is 140000 (worse) — serve/eval the explicit
+  `policies/step_135000` directory if using best; `bc_gate.json` is for 135000.
+- **Clean RL v3 (no gain)**: `runs/liftpot_rl_clean_v3` 135k→140k, 1,224 s,
+  `NOISE=0 ROLLOUT_SUCCESS_ONLY=1 SCRIPTED_FORCE_ACTIVE=1 COLLECT_CHUNK_EXEC=0
+  ROLLOUT_WEIGHT=3 LR=2.5e-6`; 18 rounds / 115/144=80% rollout success; rollout
+  action loss ~0.065 vs 0.024 scripted (no collapse, unlike v2's 7.0). Eval 20-seed
+  standard 140k=0.900/0.9625/0.918 vs BC 135k 0.950/0.975/0.957 (1 episode
+  difference; not an improvement, and not measured on 70 seeds).
+- **Inference CHUNK_EXEC sweep on 135k (20 standard seeds)**: 5=0.950 (best),
+  10=0.900, 3=0.600, 0=0.900; keep CHUNK_EXEC=5.
+- Code commits now on `data-training-pipeline`: `7c16ce7` clean-recipe features
+  (success-only rollouts, clean labels, optimizer/RNG state resume, pinned reload,
+  CFG flags), `36d3ffd` SCRIPTED_FORCE_ACTIVE in run.sh, `73d3e52` wrapper default
+  force-active ON; tests 28 pass.
+
+**Next candidates (none launched):** (a) larger/more diverse scripted data (new
+seeds/variations) + low-LR BC, (b) real recovery/DAgger branch data keeping only
+complete successes (Ilia-style), (c) more clean RL with larger eval sets and
+5-10k steps from 130k/135k, (d) inference tuning beyond chunk_exec (flow noise/steps/Q
+head not ported). Avoid further 20-seed-only decisions.
 
 **Prior neutral-BC + CFG experiment DONE (negative; best now ctrl 135k 0.950).**
 **Neutral-BC + CFG experiment DONE (negative result; best checkpoint remains
