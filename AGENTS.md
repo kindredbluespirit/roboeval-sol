@@ -21,18 +21,13 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-23 ~01:00 EST)
 
-**ACTIVE: RL v4 "learn from failures" experiment** — `runs/liftpot_rl_v4_fail`,
-launched ~10:30 EST, stopped the 160k→200k run early at step 161000 (no eval) on
-user request to test failures + recommendations. Seeded from clean_v3
-`step_150000` (hardlink incl. optimizer_state.pt; gate JSON written for 150k
-70-seed 0.8857/0.9393/0.8997). Recipe: `NOISE=0 ROLLOUT_SUCCESS_ONLY=0` (all
-episodes, failures included with prioritized advantage sampling)
-`SCRIPTED_FORCE_ACTIVE=1 COLLECT_CHUNK_EXEC=0 ROLLOUT_WEIGHT=5` (higher share)
-`BATCH_SIZE=8` (2x effective batch; ran OK on A4500) `LR=1.5e-6` (lower from 2.5e-6)
-`TRAIN_STEPS=160000 DECAY_STEPS=0`, 10k steps ~40 min; trainer pid in
-`runs/liftpot_rl_v4_fail/trainer.pid`, log `.../logs/train.log`; server GPU1 :8765 +
-collector loop running. Goal: eval 160k on same 70 seeds vs clean_v3 160k 0.886 /
-150k 0.886 and BC 0.77; compare failure episodes included vs success-only.
+**RL v4 "learn from failures" training DONE** (150k→160k, 4,092 s / 68 min at
+batch8, 58 rounds / 378/464=81.5% rollout success, 46.9k frames; all jobs stopped).
+Eval `runs/liftpot_rl_v4_fail/eval/v4_fail_160000_{std20,extra30,fresh20}` is
+running on 70 seeds vs clean_v3 160k 0.886/0.925/0.897 & 150k 0.886/0.939/0.900.
+Recipe as launched: `ROLLOUT_SUCCESS_ONLY=0` (failures included)
+`ROLLOUT_WEIGHT=5`, `BATCH_SIZE=8`, `LR=1.5e-6`, `NOISE=0`, force-active,
+`COLLECT_CHUNK_EXEC=0`, seeded clean_v3 150k.
 **Clean RL v3 plateaued at 150k/160k — 150k is nominal best (62/70 success,
 0.939 tp, 0.900 score).** Continued 150k→160k (2,350 s, 59 completed rollout
 rounds total / ~80% rollout success, no collapse). 160k eval on same 70 seeds:
