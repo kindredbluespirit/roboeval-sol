@@ -21,8 +21,21 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-23 ~01:00 EST)
 
-**No jobs running; GPUs/port 8765 free; all trainers/servers/collectors stopped.**
-**RL v5b DONE — no gain; fresh plain+inject data as currently weighted did not beat
+**ACTIVE: v5b data ablation (sequential, ~2 h)** — driver `/tmp/opencode/run_v5b_ablation.sh`
+(log `/tmp/opencode/v5b_ablation.log`), launched ~18:55 EST. Two RL runs seeded from
+clean_v3 `step_150000`, same v5b recipe (150k→160k, `NOISE=0 ROLLOUT_SUCCESS_ONLY=1
+SCRIPTED_FORCE_ACTIVE=1 COLLECT_CHUNK_EXEC=0 ROLLOUT_WEIGHT=3 LR=2.5e-6 BATCH_SIZE=4
+SCRIPTED_DECAY=1.0 SCRIPTED_ROUND_EVERY=0`, 60 rounds), differing only in scripted
+store set (symlinked dirs under `data/stores/ablations/`):
+1. `runs/liftpot_abl_v5b_plain`: base (`liftpot` + `liftpot_seeds1000_clean`) +
+   `liftpot_g0001_plain` (166,985f), then 70-seed eval tags `abl_plain_160000_*`.
+2. `runs/liftpot_abl_v5b_inject`: base + `liftpot_g0001_inject` (160,496f), then
+   70-seed eval tags `abl_inject_160000_*`.
+Driver runs `run.sh up` → waits trainer exit → `down` → `serve` → `gui --no-gui`
+std20/extra30/fresh20 → `down`, then writes `runs/v5b_ablation_results.json` with
+paired McNemar vs clean_v3 160k/150k and v5b. Stop with `scripts/run.sh down
+--task LiftPot --run <run>` for whichever run is active if aborting.
+**RL v5b DONE — no gain; fresh plain+inject data as currently weighted did not beat fresh plain+inject data as currently weighted did not beat
 clean_v3.** `runs/liftpot_rl_v5b_scripted` 150k→160k (2,462 s, 35 rounds /
 211/280=75.4% rollout success, decay fixed x1.00 for all 4 scripted stores /
 182,027f dataset). 70-seed eval: **56/70 = 0.800 success, 0.836 tp, 0.809 score**
