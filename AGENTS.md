@@ -21,15 +21,28 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-22 ~11:35 EST)
 
-**No training/generation/archive jobs running.** GPU 0 free; policy server on
-GPU 1/port 8765 serving `runs/liftpot_bc_2k_e2` `step_130000` (pid 594944).
-- **RL seed run scaffolded (2026-12-22 ~18:50 EST): `runs/liftpot_rl_130k`** — clean
-  RL run dir seeded from the 0.85 checkpoint: `policies/step_130000` (hardlink copy
-  of `runs/liftpot_bc_2k_e2/policies/step_130000`; stable on disk while BC run keeps
-  its checkpoints), `policies/LATEST=step_130000`, `bc_gate.json` (passed, checkpoint
-  matches LATEST), `eval/step_130000_n20` reference summary, empty `rollouts/`,
-  `logs/`. Original `runs/liftpot_bc_2k_e2` left untouched.
-- **RL launch gotchas found (not yet patched):** (1) `up` resumes at absolute step
+**RL TRAINING RUNNING (~2026-12-22 19:01 EST →)** in `runs/liftpot_rl_130k`
+(seeded from the 0.85 checkpoint; original `runs/liftpot_bc_2k_e2` frozen at
+`step_130000`, old BC server pid 594944 stopped). Launched by user with:
+`TRAIN_STEPS=160000 DECAY_STEPS=160000 LR=5e-5 ROLLOUT_WEIGHT=12 scripts/run.sh up --task LiftPot --run runs/liftpot_rl_130k --rounds 100`.
+- trainer pid **673612** (GPU 0, `--steps 160000 --lr 5e-5 --decay-steps 160000
+  --rollout-weight 12 --resume`, started at absolute step 130000, ~4.2 steps/s,
+  log `runs/liftpot_rl_130k/logs/train.log`)
+- server pid **673619** (GPU 1, port 8765, serving `runs/liftpot_rl_130k`; verified
+  `/health` step_130000; auto-reloads LATEST)
+- collector loop pid **673936** (`_collector_loop --start 1 --rounds 100 --sleep 30`),
+  currently on `rollouts/round_0001` (8 eps, seed_base 7000); log
+  `runs/liftpot_rl_130k/logs/collector_loop.log` / `collect.log`
+- Monitor: `scripts/run.sh status --task LiftPot --run runs/liftpot_rl_130k`; trainer
+  log should show a `[data] refresh@<step>` mix line and nonzero
+  `policy_success_loss`/`policy_action_loss_rollout` once round_0001 DONE is picked
+  up (refresh every 20 steps). After ~140k steps:
+  `EVAL_EPISODES=20 scripts/run.sh eval --task LiftPot --run runs/liftpot_rl_130k rl_140k`.
+- **RL seed run `runs/liftpot_rl_130k`**: clean run dir seeded from the 0.85
+  checkpoint: `policies/step_130000` (hardlink copy of
+  `runs/liftpot_bc_2k_e2/policies/step_130000`), `bc_gate.json` (passed, matches
+  LATEST), `eval/step_130000_n20` reference summary.
+- **RL launch gotchas (weights wired; aux-head baseline still open):** (1) `up` resumes at absolute step
   130000 but default `TRAIN_STEPS=30000` -> trainer exits "nothing to do"; set
   `TRAIN_STEPS` > 130000 and LR schedule explicitly (e.g. `DECAY_STEPS=0 LR=5e-6` or
   matching horizon); (2) rollout source mass is frames×weight, so default
