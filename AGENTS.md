@@ -21,7 +21,35 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-23 ~01:00 EST)
 
-**No jobs running; GPUs/port 8765 free; all trainers/servers/collectors stopped.**
+**ACTIVE: first fresh scripted round for RL v5** (`scripts/scripted_round.sh
+runs/liftpot_rl_v5_scripted --task LiftPot --plain 200 --inject 100`, launched
+~11:30 EST into new clean store root `data/stores/tasks/liftpot_clean`; log
+`runs/liftpot_rl_v5_scripted_scripted_gen.log`). Background shell 121642. New
+store root contains hardlinked legacy `liftpot` (seeds 0-999, clean) and will get
+`liftpot_g0001_plain` (seeds 73,210,000.. skipping official 1000-1049) and
+`liftpot_g0001_inject` (120,020,000..; injected error + scripted Retry recovery).
+Legacy `liftpot_seeds1000` (contains official seeds 1000-1049) is NOT linked into
+the clean root. Next once generation finishes: check stored counts and launch RL v5
+from clean_v3 160k/150k using clean root (same clean recipe + new scripted/inject
+data; optional `SCRIPTED_ROUND_EVERY` for auto generations).
+
+**RL pipeline change commit `fb17bf5` (pushed):**
+- `generate_scripted_data.py`: excludes official seeds 1000-1049 by default
+  (`--include-official` to allow), full-reward/no-self-collision/no-slip filter by
+  default, atomic store write, `--tag`, `--inject` hard-case mode (error injection
+  + scripted `Retry` recovery; only successful continuations stored), metadata
+  origin/inject/branch_t/t0.
+- Ported `sim/stall.py`, `sim/recovery.py` (event_frame/RETRY_LEFT),
+  `sim/inject.py`; `scripted_round.sh` generates one plain+inject generation on
+  Ilia-style task seed blocks; `run.sh scripted` command and
+  `SCRIPTED_ROUND_EVERY=N` auto-generation hook in collector loop.
+- `train.py`: rescans `--scripted-stores` on refresh (new stores picked up live),
+  each store is its own scripted source with age decay (`--scripted-decay 0.8`,
+  `--scripted-decay-steps 1000`, state `<run>/scripted_first_step.json`), signature
+  includes scripted store meta mtimes. Tests 31 pass (+3 new in
+  `tests/test_scripted_generation.py`).
+
+**No other jobs running; GPUs/port 8765 free.**
 **RL v4 "learn from failures" DONE — no gain over clean_v3 (plateau confirmed).**
 `runs/liftpot_rl_v4_fail` 150k→160k, 4,092 s / 68 min (batch8), 58 rounds /
 378/464=81.5% rollout success, 46.9k frames; recipe `ROLLOUT_SUCCESS_ONLY=0`
