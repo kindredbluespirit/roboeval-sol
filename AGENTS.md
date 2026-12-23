@@ -21,14 +21,23 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-23 ~01:00 EST)
 
-**RL v5 training DONE; 70-seed eval active.** `runs/liftpot_rl_v5_scripted`
-150k→160k, 2,478 s / 41 min, 34 rounds / 203/272=74.6% rollout success; all jobs
-stopped except direct eval server (will be killed by background script). Eval tags
-`runs/liftpot_rl_v5_scripted/eval/v5_scripted_160000_{std20,extra30,fresh20}` vs
-clean_v3 160k 0.886/0.925/0.897, 150k 0.886/0.939/0.900, v4 0.871. Clean store
-root `data/stores/tasks/liftpot_clean` (legacy liftpot 0-999 77,628f + g0001_plain
-15,636f + g0001_inject 9,147f; zero official overlap). Recipe same clean_v3
-(success-only rollouts, LR 2.5e-6, batch4, weight3) + new scripted/inject data.
+**ACTIVE: RL v5b fixing scripted-decay collapse** — `runs/liftpot_rl_v5b_scripted`,
+launched ~16:55 EST, seeded from clean_v3 150k, same clean recipe + clean store
+root `data/stores/tasks/liftpot_clean` now 4 stores / 176,132f: `liftpot` 77,628f
+(0-999), `liftpot_seeds1000_clean` 73,721f (950 eps, official 1000-1049 pruned out
+of legacy seeds1000 store), `liftpot_g0001_plain` 15,636f, `liftpot_g0001_inject`
+9,147f; zero official overlap. `SSCRIPTED_DECAY` fixed default 1.0 (off) in train.py
+(commit `7755419`) and passed from run.sh. 150k→160k (~41 min); trainer pid in
+`.../trainer.pid`, log `.../logs/train.log`; server/collector running. Goal: eval
+160k on 70 seeds vs clean_v3 160k 0.886/0.925/0.897.
+**RL v5 FAILED due to scripted-decay bug**: `runs/liftpot_rl_v5_scripted` 160k
+70-seed eval: **49/70 = 0.700 success, 0.821 tp, 0.734 score** (std20 0.65,
+extra30 0.767, fresh20 0.65) vs clean_v3 160k 0.886/0.925/0.897. Logs show
+`scripted x0.11` at end: new `--scripted-decay 0.8` decayed ALL scripted stores
+(including base) per 1000 steps, so scripted share fell from ~94% to ~40% and the
+policy drifted (rollout success 74.6%). Also v5 had only 102k scripted frames
+because contaminated 1000-seed store was dropped without replacement; v5b adds
+pruned 950-episode clean replacement (176,132f total).
 
 **RL pipeline change commit `fb17bf5` (pushed):**
 - `generate_scripted_data.py`: excludes official seeds 1000-1049 by default
