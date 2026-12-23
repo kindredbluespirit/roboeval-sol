@@ -21,16 +21,24 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-22 ~21:50 EST)
 
-**ACTIVE: neutral-BC continuation from `step_130000`** — run `runs/liftpot_bc_neutral`,
-launched ~21:50 EST via
-`RESUME_FROM=$PWD/runs/liftpot_bc_2k_e2/policies/step_130000 BC_STEPS=135000
-BC_DECAY_STEPS=0 LR=5e-6 TASK=LiftPot scripts/run.sh bc --task LiftPot --run
-runs/liftpot_bc_neutral` (BC-only 5k steps 130k→135k, scripted stores only, neutral
-advantage dropout ON, LR constant 5e-6, save every 1000). Trainer pid 9183 (GPU 0);
-wrapper will start server on GPU 1 :8765 after first checkpoint (~step 131000); log
-`runs/liftpot_bc_neutral/logs/train.log`. Purpose: Ilia-style fix — previously
-`force_advantage_active=True` meant BC never trained the neutral branch; this
-continuation trains it on scripted data so CFG can be tested.
+**No training/RL jobs running.** All processes stopped; GPUs/port free.
+**Neutral-BC + CFG experiment DONE (negative result; best checkpoint remains
+`step_130000` in `runs/liftpot_bc_2k_e2` at 0.850).** Ran `runs/liftpot_bc_neutral`:
+BC-only continuation 130k→135k (5k steps, 1,178 s, scripted only, neutral dropout ON,
+constant LR 5e-6; `runs/liftpot_bc_neutral/logs/train.log`; trainer 9183/server 10408
+both stopped). 20-seed eval (2000000-2019, pinned server, log
+`runs/liftpot_bc_neutral/eval_sweep.log`):
+  - `neutral_135k_nocfg`: success **0.750**, tp 0.812, score 0.768
+  - `neutral_135k_cfg1.5`: success **0.700**, tp 0.838, score 0.740
+  - `neutral_135k_cfg3`: success **0.650**, tp 0.812, score 0.697
+  - `neutral_135k_cfg5`: success **0.750**, tp 0.838, score 0.775
+  vs baseline `step_130000`: success **0.850**, tp 0.925, score 0.868. **Neutral
+  continuation and CFG both failed to improve; don't continue from 135k.** Confound:
+  step_130000 had no `optimizer_state.pt` (fresh AdamW at 5e-6) and 20-ep variance is
+  ~±0.08; but CFG did not help at any weight. Next: decide between (a) clean small RL
+  from 130k with NOISE=0 + success-only rollouts + full-chunk collect + Ilia-style
+  fixes while keeping active-conditioning BC (don't retrain neutral), or (b) more
+  scripted/recovery data. Do not rebuild neutral/CFG path without new evidence.
 - Code commit `7c16ce7` adds clean-recipe support: scripted neutral dropout by default
   (`--scripted-force-active` legacy opt-in), `--rollout-success-only`, clean action
   labels in collector (noise only on executed action), `optimizer_state.pt` save/load
@@ -40,12 +48,11 @@ continuation trains it on scripted data so CFG can be tested.
   collector `COLLECT_CHUNK_EXEC=0` (whole chunk; eval `CHUNK_EXEC=5` unchanged for
   baseline comparability). Tests: 28 pass (`test_data_pipeline`/`test_rl`/
   `test_smolvla_roboeval`).
-- NEXT after 135k finishes: eval `runs/liftpot_bc_neutral` 20 seeds 2000000-2019
-  baseline vs `USE_CFG=1 CFG_WEIGHT=...` sweep (e.g. 1.5/3/5) on pinned server;
-  compare to `step_130000` 0.850/tp0.925/score0.868. Then only if neutral/CFG works,
-  run small RL with `NOISE=0 ROLLOUT_SUCCESS_ONLY=1 ROLLOUT_WEIGHT~1-3
-  COLLECT_CHUNK_EXEC=0 TRAIN_STEPS=140000 DECAY_STEPS=0 LR=5e-6` (new clean run dir,
-  resume from 135k with optimizer state) and eval every 5k.
+- NEXT: neutral/CFG branch rejected (see results above). Candidate next experiment:
+  small clean RL from `step_130000` (not 135k) with `NOISE=0 ROLLOUT_SUCCESS_ONLY=1
+  ROLLOUT_WEIGHT~1-3 COLLECT_CHUNK_EXEC=0 TRAIN_STEPS=140000 DECAY_STEPS=0 LR=5e-6`,
+  keeping scripted force-active if neutral hurts; or more/diverse scripted data.
+  Evaluate small (20 seeds) every 5k; stop if it cannot beat 0.850.
 - **Stick to Ilia's recipe, not AWR/PPO.** Key differences found vs Ilia: his neutral
   branch is trained via stochastic dropout from BC start and demo_advantage=-1 makes
   demos neutral, and he uses CFG (`cfg_scale` 4-9) at inference; he never injects
