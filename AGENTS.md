@@ -19,39 +19,54 @@
   below over rediscovering the pipeline.
 - Report the result/plan directly; keep intermediate tool output minimal.
 
-## LIVE STATUS / NEXT STEPS (2026-12-24 ~06:05 EST)
+## LIVE STATUS / NEXT STEPS (2026-12-24 ~07:00 EST)
 
-**BIG WIN: v7 160k with `noise_temperature=0.25` scores 136/140 = 0.9714 (tp 0.979)**
-on the full 140-seed deterministic protocol (vs 128/140 = 0.914 at default T=1.0; paired
-+9 gains / -1 loss; only new loss seed 2000030). Fails now: [2000229, 2000030, 2000032,
-2000108]. Saved `runs/liftpot_rl_v7_fixed/eval/v7_fixed_160000_T0.25_det/`. T=0.0 gives
-132/140 = 0.943 (fails 2000013,2000108,2000111,2000218,2000229,2000242,2000253,2000266);
-saved `..._T0.0_det/`. T=0.15 and T=0.35 evals launched (dirs `/tmp/opencode/temp{0.15,0.35}_140`).
-**RUNNING: recovery-specialist BC continuation `runs/liftpot_recovery_bc2`** (GPU0,
-pid `runs/liftpot_recovery_bc2/trainer_cont.pid`, log `logs/train_cont.log`):
-v7 160k→188000 (resumed from step_168000; previous 160000→168000 took ~25 min, loss
-plateaued ~0.9-1.0), LR 5e-5 constant, batch4, trained ONLY on recovery trajectories:
-r1 (78 eps/7,372f) + r2 (v8/v9-mined 60 eps/5,655f) + synthetic inject (100 eps/9,147f)
-= 171 eps / 22,174 frames. Purpose: separate recovery policy switched in on stall
-(`eval_gui --stall-recovery --recovery-server URL`), avoiding interference with v7 active
-policy. 168000 model recovered only 1/8 stored handover states and 9/12 on a hybrid
-T0.25 failed-seed probe (stall never triggered on the 3 hard failures 2000229/2000032/
-2000108); needs more training/fewer epochs loss. Server pinned v7 160k running on GPU1
-:8765 (pid `/tmp/opencode/temp025_server.pid`) for temp evals — do not kill until sweep done.
-**v8 RL cont with recovery (ACTIVE labels) FAILED: 101/140=0.721; v9 with recovery as
-NEUTRAL branch (A=-1, 13% weight) FAILED: active 105/140, stall-neutral 108/140.**
-Cause: RL continuation itself degrades at 5k steps even WITHOUT recovery (v7 cont
-step_165000 = 116/140=0.829, saved baseline `/tmp/opencode/baseline_v7cont165k`), and
-adding recovery frames to shared weights hurts further (v9 -11 vs that baseline).
-Do not continue RL from 160k with this recipe. New code: train.py `--recovery-stores`
-(`--recovery-weight`, `--recovery-advantage`, default A=-1 neutral), run.sh
-`RECOVERY_STORES/RECOVERY_WEIGHT/RECOVERY_ADVANTAGE`, eval_gui `--stall-recovery`,
-`--recovery-server`, `--recovery-noise-temperature`, `--seeds`. Commits pushed
-`87c6f81`, `eval_gui` recovery-server edits.
-**RL v8 recovery continuation `runs/liftpot_rl_v8_recovery`** (v7 160k→165k) completed
-and was evaluated (101/140). Not running. Its rollouts (31 failed eps) were mined into
-`data/stores/recovery/liftpot_dagger_r2/v8_rec` (23 stored / 2187f); v9's rollouts mined
-into `.../v9_rec` (37 stored / 3468f).
+**RUNNING: targeted edge-scripted generation** (`/tmp/opencode/gen_edge2.sh`,
+log `/tmp/opencode/gen_edge2.log`): 1000 scripted LiftPot demos from seeds with
+extreme pot lateral offset |y|>=0.11 (from `edge_seeds_1000.json`, seeds 40000-52000)
+into `data/stores/tasks/liftpot_edge/liftpot_edge2_s0..s7` (8 shards, ~19 min, CPU only).
+**KEY FAILURE ANALYSIS (v7 160k, T=0.35): ALL remaining failures are at extreme
+lateral pot offset |y|>=0.13.** On dev 140 + fresh 200 (T=0.35): |y|<0.13 = 291/291
+(100% success), |y| 0.13-0.15 = 39/49 (79.6%); every failure has |y|>=0.132
+(dev fail 2000229 y=-0.132; fresh 9 fails y=±0.132-0.150). Demo seed y-distribution
+(~13% |y|>0.13, mean .073, max .149) matches eval. Scripted controller succeeds 10/10
+on failed seeds (~72-92 steps). Failure traces: 2000317 never closes grippers (hovers
+open to budget, tp 0), 2000456/2000482/others grasp one hand empty / no lift (tp 0-0.5).
+Alt-noise rescue at T=0.35 on 9 fresh fails: 17/36 = 47% rescued (4/4 for 2000379,2000499;
+0/4 systematic for 2000317,2000456,2000482).
+**Noise-temperature sweep (v7 160k, full 140 dev seeds, deterministic seed-noise):**
+T=0.0 132/140=0.943; T=0.15 134/140=0.957; T=0.25 136/140=0.971; **T=0.35 139/140=0.993**
+(only fail 2000229) — but **fresh 200 seeds (2000300-2000499) at T=0.35 = 191/200=0.955**
+(9 fails, all |y|>=0.132), so dev 139 was a lucky tail; true T=0.35 ≈0.96-0.97 (dev+fresh
+330/340=0.971). Saved under `runs/liftpot_rl_v7_fixed/eval/` (`v7_fixed_160000_T{0.0,
+0.15,0.25,0.35}_det`, `val_fresh200_T0.35_det`). Recommend operating T=0.35 (better
+than T=1: 128/140 dev).
+**RUNNING/IDLE GPU:** GPU0 free; edge2 gen on CPU (cells ~small CPU quota — do NOT run
+training/eval concurrently with 8 sim procs, it slows training 4x).
+Recovery-specialist BC (`runs/liftpot_recovery_bc2`, stopped at step_176000/10k-steps
+from v7 160k, loss still ~0.8-1.0, recovered only 2/8 stored handover states) NOT good
+enough yet — paused/killed to free GPU0; checkpoints exist step_160000..176000.
+Recovery stores used: r1 (78 eps/7,372f) + r2 (v8/v9-mined 60 eps/5,655f) + inject
+(100 eps/9,147f). Not promising until trained much longer.
+**Edge-upweight BC (`runs/liftpot_bc_edge`, DONE) FAILED slightly:** trained from v7
+160k on clean_base + existing 506 edge demos (`liftpot_edge_existing`, 39,560f) symlinked
+3x to 42% weight, BC-only 5k steps LR2.5e-6. On 32-seed hard+random set at T0.35:
+23/32 vs base 22/32 (fixed 4 hard fails 2000379/384/425/433, broke 3 random
+2000330/331/337; still failed 2000229/317/397/456/482/499). Saved
+`runs/liftpot_bc_edge/eval_hardset_T0.35`. Repeating identical episodes does not help
+enough -> generating NEW diverse edge demos (edge2 gen above) then BC from v7 160k.
+**v7 160k + `noise_temperature=0.25`: 136/140=0.9714** dev full 140 (was 128/140 at
+T=1; paired +9/-1). T=0.0=132. T=0.15=134. Saved evals as above.
+**Recovery-RL failures (do not repeat):** v8 RL cont with recovery active labels
+101/140=0.721; v9 neutral-branch recovery (A=-1, 13% weight) active 105/140, stall-
+neutral 108/140; RL continuation from 160k without recovery also degrades (v7 cont
+step_165000 = 116/140=0.829). Adding recovery frames to shared weights hurts. New code:
+train.py `--recovery-stores`, `--recovery-weight`, `--recovery-advantage`;
+run.sh `RECOVERY_STORES/RECOVERY_WEIGHT/RECOVERY_ADVANTAGE`;
+generate_scripted_data `--seeds`; eval_gui `--stall-recovery`, `--recovery-server`,
+`--recovery-noise-temperature`, `--seeds`.
+**Goal: near-perfect LiftPot success (~99%+); main remaining task is extreme-|y|
+edge grasp robustness.**
 **DAgger recovery mining DONE:** scripts `scripts/generate_recovery_data.py` (live policy
 rollout → StallDetector `empty`/`motion` handover → scripted LiftPot `Retry`; dry-run on
 10 v7 failed eval seeds: 7/10 recovered; remaining 2 (2000107/2000108) hit 200-step budget
