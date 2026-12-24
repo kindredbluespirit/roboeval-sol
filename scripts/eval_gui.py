@@ -39,6 +39,12 @@ def main():
     ap.add_argument('--chunk-exec', type=int, default=5)
     ap.add_argument('--use-cfg', action='store_true')
     ap.add_argument('--cfg-weight', type=float, default=None)
+    ap.add_argument('--num-steps', type=int, default=None,
+                    help='flow denoising steps (default: checkpoint config num_steps)')
+    ap.add_argument('--noise-temperature', type=float, default=None,
+                    help='scale of the initial flow noise (default 1.0)')
+    ap.add_argument('--hide-cameras', nargs='*', default=[],
+                    help='camera names to omit from the observation (send an empty padding mask)')
     ap.add_argument('--max-steps', type=int, default=0)
     ap.add_argument('--out', type=Path, default=None,
                     help='output directory for summary.json (default: runs/<family>/eval/gui_...)')
@@ -69,6 +75,7 @@ def main():
     env = make_env(family, variation, iface)
     if not args.no_gui:
         env.render_mode = 'human'
+    hidden = set(args.hide_cameras or [])
     server = args.server.rstrip('/')
     meta = json.loads(urllib.request.urlopen(server + '/health', timeout=30).read())
     print(f"policy server checkpoint: {meta}", flush=True)
@@ -107,6 +114,8 @@ def main():
             if not pending:
                 images = {}
                 for c in cameras:
+                    if c in hidden:
+                        continue
                     img = np.asarray(obs[f'rgb_{c}'])
                     images[c] = base64.b64encode(encode_jpeg(img, 95)).decode()
                 payload = {
@@ -120,6 +129,10 @@ def main():
                     payload['use_cfg'] = True
                 if args.cfg_weight is not None:
                     payload['cfg_weight'] = float(args.cfg_weight)
+                if args.num_steps is not None:
+                    payload['num_steps'] = int(args.num_steps)
+                if args.noise_temperature is not None:
+                    payload['noise_temperature'] = float(args.noise_temperature)
                 resp = act(payload)
                 chunk = np.asarray(resp['actions_env'], np.float32)
                 n_exec = args.chunk_exec if args.chunk_exec > 0 else len(chunk)
@@ -162,6 +175,14 @@ def main():
         'tp': sum(r['tp'] for r in records) / max(len(records), 1),
         'score': sum(r['score'] for r in records) / max(len(records), 1),
         'checkpoint': meta.get('checkpoint'),
+        'eval_config': {
+            'chunk_exec': args.chunk_exec,
+            'use_cfg': bool(args.use_cfg),
+            'cfg_weight': args.cfg_weight,
+            'num_steps': args.num_steps,
+            'noise_temperature': args.noise_temperature,
+            'hide_cameras': sorted(hidden),
+        },
     }
     print('SUMMARY', json.dumps({k: v for k, v in summary.items() if k != 'episodes'}), flush=True)
     if args.out is not None:

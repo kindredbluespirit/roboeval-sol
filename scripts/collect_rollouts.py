@@ -160,8 +160,15 @@ def main() -> int:
                    help="enable classifier-free guidance on the advantage token")
     p.add_argument("--cfg-weight", type=float, default=None,
                    help="CFG scale when --use-cfg is set (policy config default if omitted)")
+    p.add_argument("--num-steps", type=int, default=None,
+                   help="flow denoising steps (default: checkpoint config num_steps)")
+    p.add_argument("--noise-temperature", type=float, default=None,
+                   help="scale of the initial flow noise (default 1.0)")
+    p.add_argument("--hide-cameras", nargs="*", default=[],
+                   help="camera names omitted from the policy request (still recorded in stores)")
     p.add_argument("--timeout", type=float, default=300.0)
     a = p.parse_args()
+    hidden_cameras = set(a.hide_cameras or [])
 
     from roboeval.challenge import results as res
     from roboeval.challenge import spec
@@ -241,7 +248,8 @@ def main() -> int:
                         req = {
                             "proprio": states[-1].tolist(),
                             "grippers": grippers[-1].tolist(),
-                            "images": {c: base64.b64encode(img_bytes[c]).decode() for c in a.cameras},
+                            "images": {c: base64.b64encode(img_bytes[c]).decode()
+                                       for c in a.cameras if c not in hidden_cameras},
                             "task_id": TASK_TO_ID[family],
                             "episode_step": int(t),
                         }
@@ -249,6 +257,10 @@ def main() -> int:
                             req["use_cfg"] = True
                         if a.cfg_weight is not None:
                             req["cfg_weight"] = float(a.cfg_weight)
+                        if a.num_steps is not None:
+                            req["num_steps"] = int(a.num_steps)
+                        if a.noise_temperature is not None:
+                            req["noise_temperature"] = float(a.noise_temperature)
                         resp = client.act(req)
                         latest_pred = {
                             "success_pred": resp.get("pred_success", 0.0),

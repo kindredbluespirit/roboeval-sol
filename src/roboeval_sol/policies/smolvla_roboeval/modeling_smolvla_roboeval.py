@@ -712,6 +712,8 @@ class SmolVLARoboEvalFlowMatching(nn.Module):
         noise: Tensor | None = None,
         use_cfg: bool | None = None,
         cfg_weight: float | None = None,
+        num_steps: int | None = None,
+        noise_temperature: float | None = None,
         episode_step: Tensor | None = None,
         return_preds: bool = False,
     ) -> Tensor | tuple[Tensor, dict[str, Tensor]]:
@@ -722,6 +724,11 @@ class SmolVLARoboEvalFlowMatching(nn.Module):
             noise = sample_noise((bsize, cfg.chunk_size, cfg.max_action_dim), device)
         else:
             noise = noise.to(device=device, dtype=torch.float32)
+        if noise_temperature is not None:
+            noise = noise * float(noise_temperature)
+        steps = int(cfg.num_steps if num_steps is None else num_steps)
+        if steps < 1:
+            raise ValueError(f"num_steps must be >= 1, got {steps}")
         if use_cfg is None:
             use_cfg = cfg.use_cfg
         if cfg_weight is None:
@@ -784,7 +791,7 @@ class SmolVLARoboEvalFlowMatching(nn.Module):
             return v_neg + cfg_weight * (v_pos - v_neg)
 
         actions = euler_integrate(
-            denoise, noise, cfg.num_steps, convention=FlowConvention.NOISE_AT_ONE
+            denoise, noise, steps, convention=FlowConvention.NOISE_AT_ONE
         )
         if return_preds:
             if last_wm_resid:
@@ -989,6 +996,8 @@ class SmolVLARoboEvalPolicy(PreTrainedPolicy):
         noise: Tensor | None = None,
         use_cfg: bool | None = None,
         cfg_weight: float | None = None,
+        num_steps: int | None = None,
+        noise_temperature: float | None = None,
         return_preds: bool = False,
         **kwargs: Any,
     ):
@@ -1006,6 +1015,8 @@ class SmolVLARoboEvalPolicy(PreTrainedPolicy):
             noise=noise,
             use_cfg=use_cfg,
             cfg_weight=cfg_weight,
+            num_steps=num_steps,
+            noise_temperature=noise_temperature,
             episode_step=episode_step,
             return_preds=return_preds,
         )

@@ -12,7 +12,9 @@ import is needed in the simulator environment.
 
 POST /act JSON:
     {"proprio": [36], "grippers": [2], "images": {"head": "<base64 jpg>", ...},
-     "task_id": int, "episode_step": int, "use_cfg": bool (optional)}
+     "task_id": int, "episode_step": int, "use_cfg": bool (optional),
+     "cfg_weight": float (optional), "num_steps": int (optional),
+     "noise_temperature": float (optional)}
 Response JSON:
     {"actions_env": [[14] * 30], "pred_success": float, "pred_completion": float,
      "pred_stage": [5], "pred_togo": [11], "checkpoint": "...", "step": int}
@@ -143,6 +145,10 @@ class PolicyServer:
                 cfg_kwargs["use_cfg"] = bool(use_cfg)
             if cfg_weight is not None:
                 cfg_kwargs["cfg_weight"] = float(cfg_weight)
+            for key in ("num_steps", "noise_temperature"):
+                value = req.get(key)
+                if value is not None:
+                    cfg_kwargs[key] = int(value) if key == "num_steps" else float(value)
             with torch.inference_mode():
                 actions, preds = policy.predict_action_chunk_with_preds(batch, **cfg_kwargs)
             actions = actions[0].detach().float().cpu().numpy()  # [H,14] normalised cumulative model actions

@@ -279,6 +279,27 @@ def test_sampling_shapes_preds_and_cfg_single_prefix(monkeypatch):
     assert torch.isfinite(a0).all()
 
 
+def test_inference_overrides_num_steps_and_noise_temperature():
+    policy = _tiny_policy()
+    policy.eval()
+    batch = _batch(with_targets=False)
+    infer_batch = {k: v for k, v in batch.items() if k != ACTION}
+    noise = torch.randn(2, 30, 14)
+    a1 = policy.predict_action_chunk(infer_batch, noise=noise, num_steps=1)
+    a3 = policy.predict_action_chunk(infer_batch, noise=noise, num_steps=3)
+    assert a1.shape == (2, 30, 14) and a3.shape == (2, 30, 14)
+    assert torch.isfinite(a1).all() and torch.isfinite(a3).all()
+    assert not torch.allclose(a1, a3)
+    a_cold = policy.predict_action_chunk(infer_batch, noise=noise, noise_temperature=0.1)
+    assert torch.isfinite(a_cold).all()
+    try:
+        policy.predict_action_chunk(infer_batch, num_steps=0)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("num_steps=0 must be rejected")
+
+
 def test_action_pad_mask_excludes_padded_flow_steps():
     policy = _tiny_policy()
     batch = _batch(with_targets=True)
