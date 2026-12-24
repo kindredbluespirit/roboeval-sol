@@ -58,10 +58,15 @@ with failures included, (3) neutral branch + CFG trained properly (A<0 → neutr
 (4) recovery branches from own failures (not just synthetic inject), (5) sliding
 window of fresh scripted generations with replacement, (6) optional public LiftPot
 demos. Evaluate each on the 70-seed set, one change at a time.
-**ACTIVE: RL v7 continuation 160k→170k** — same fixed-signal success-only recipe,
-`runs/liftpot_rl_v7_fixed`, driver `/tmp/opencode/run_v7_cont_170k.sh` (log
-`/tmp/opencode/v7_cont_170k.log`, `REQUIRE_BC_GATE=0` since LATEST=160k), 140-seed
-eval at 170k (~60 min).
+**No jobs running; GPUs/port 8765 free.**
+**RL v7 continuation 160k→170k DONE — degraded: 160k is the peak.** 170k 140-seed
+eval (`runs/liftpot_rl_v7_fixed/eval/v7_fixed_170000_*`, driver
+`/tmp/opencode/run_v7_cont_170k.sh`, log `/tmp/opencode/v7_cont_170k.log`):
+**123/140 = 0.879 success, tp 0.921, score 0.889** (std 19/20, extra 25/30,
+fresh 17/20, confirm 62/70) vs 160k **128/140 = 0.914, tp 0.954, score 0.925**
+(paired 8W/13L p=0.38 — worse directionally, not significant). Keep
+`runs/liftpot_rl_v7_fixed/policies/step_160000` as best policy; 160k→170k
+continuation with same recipe did not help (plateau/dip).
 **RL v7 (fixed-signal success-only) DONE — NEW BEST: 128/140 = 0.914 success,
 tp 0.954, score 0.925** (`runs/liftpot_rl_v7_fixed`, 150k→160k, 2,490 s, 35 rounds,
 219/280=78.2% rollout success; same clean_v3 recipe but success-only + fixed
