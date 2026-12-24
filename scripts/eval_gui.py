@@ -47,6 +47,8 @@ def main():
                     help='flow denoising steps (default: checkpoint config num_steps)')
     ap.add_argument('--noise-temperature', type=float, default=None,
                     help='scale of the initial flow noise (default 1.0)')
+    ap.add_argument('--num-samples', type=int, default=1,
+                    help='average action chunks over this many flow-noise draws per call')
     ap.add_argument('--hide-cameras', nargs='*', default=[],
                     help='camera names to omit from the observation (send an empty padding mask)')
     ap.add_argument('--seed-noise', action='store_true',
@@ -171,6 +173,8 @@ def main():
                         payload['noise_temperature'] = float(args.recovery_noise_temperature)
                 elif args.noise_temperature is not None:
                     payload['noise_temperature'] = float(args.noise_temperature)
+                if args.num_samples and args.num_samples > 1:
+                    payload['num_samples'] = int(args.num_samples)
                 if args.seed_noise:
                     payload['noise_seed'] = int((seed * 1000003 + call_idx) & 0x7FFFFFFF)
                     call_idx += 1

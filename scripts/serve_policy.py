@@ -150,6 +150,7 @@ class PolicyServer:
                 if value is not None:
                     cfg_kwargs[key] = int(value) if key == "num_steps" else float(value)
             noise_seed = req.get("noise_seed")
+            num_samples = max(1, int(req.get("num_samples", 1)))
             if noise_seed is not None:
                 gen = torch.Generator(device="cpu")
                 gen.manual_seed(int(noise_seed) & 0x7FFFFFFF)
@@ -158,7 +159,23 @@ class PolicyServer:
                 ).to(device)
                 cfg_kwargs["noise"] = noise
             with torch.inference_mode():
-                actions, preds = policy.predict_action_chunk_with_preds(batch, **cfg_kwargs)
+                if num_samples > 1 and noise_seed is not None:
+                    # Monte-Carlo action average over K flow-noise draws (variance reduction)
+                    acc = None
+                    preds = None
+                    for k in range(num_samples):
+                        gen = torch.Generator(device="cpu")
+                        gen.manual_seed((int(noise_seed) + k * 1000003) & 0x7FFFFFFF)
+                        nz = torch.randn(
+                            (1, cfg.chunk_size, cfg.max_action_dim), generator=gen, dtype=torch.float32
+                        ).to(device)
+                        kw = dict(cfg_kwargs)
+                        kw["noise"] = nz
+                        a_k, preds = policy.predict_action_chunk_with_preds(batch, **kw)
+                        acc = a_k if acc is None else acc + a_k
+                    actions = acc / float(num_samples)
+                else:
+                    actions, preds = policy.predict_action_chunk_with_preds(batch, **cfg_kwargs)
             actions = actions[0].detach().float().cpu().numpy()  # [H,14] normalised cumulative model actions
             if stats is not None:
                 actions = stats.unnormalize_action(actions)
