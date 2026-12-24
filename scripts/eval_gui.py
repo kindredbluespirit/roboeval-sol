@@ -36,6 +36,8 @@ def main():
     ap.add_argument('--family', default='LiftPot')
     ap.add_argument('--episodes', type=int, default=20)
     ap.add_argument('--seed0', type=int, default=2000000)
+    ap.add_argument('--seeds', type=int, nargs='*', default=None,
+                    help='explicit episode seeds (overrides --episodes/--seed0)')
     ap.add_argument('--variation', default=None)
     ap.add_argument('--resolution', type=int, default=256)
     ap.add_argument('--chunk-exec', type=int, default=5)
@@ -105,10 +107,10 @@ def main():
     if args.stall_recovery:
         from roboeval_sol.sim.stall import StallDetector
         detector_cls = StallDetector
+    seeds = list(args.seeds) if args.seeds else [args.seed0 + i for i in range(args.episodes)]
     n_success = 0
     records = []
-    for i in range(args.episodes):
-        seed = args.seed0 + i
+    for i, seed in enumerate(seeds):
         obs, info = env.reset(seed=seed)
         if not args.no_gui:
             env.render()
@@ -127,6 +129,7 @@ def main():
         detector = detector_cls(family) if detector_cls is not None else None
         neutral_mode = False
         stall_t = None
+        rec_t = 0
         next_tick = time.perf_counter()
         while t < max_steps:
             if not pending:
@@ -141,7 +144,7 @@ def main():
                     'grippers': np.asarray(obs['proprioception_grippers'], np.float32).tolist(),
                     'images': images,
                     'task_id': TASK_TO_ID[family],
-                    'episode_step': int(t),
+                    'episode_step': int(rec_t if (neutral_mode and args.recovery_server) else t),
                 }
                 req_url = None
                 if neutral_mode:
@@ -174,12 +177,15 @@ def main():
             action = np.clip(action, env.action_space.low, env.action_space.high)
             obs, _, terminated, truncated, info_final = env.step(action)
             t += 1
+            if neutral_mode and args.recovery_server:
+                rec_t += 1
             if detector is not None and not neutral_mode:
                 opening = np.asarray(obs['proprioception_grippers'], np.float64).ravel()[:2]
                 events = detector.on_step(action, opening, t)
                 if any(e in ('empty', 'motion') for e in events):
                     neutral_mode = True
                     stall_t = t
+                    rec_t = 0
                     pending = []  # drop remaining active-branch chunk actions
             if not args.no_gui:
                 env.render()
@@ -220,6 +226,7 @@ def main():
             k: sum(float(r.get('score_components', {}).get(k, 0.0)) for r in records) / max(len(records), 1)
             for k in ('outcome', 'safety', 'efficiency', 'coordination')
         },
+        'num_episodes_requested': len(seeds),
         'checkpoint': meta.get('checkpoint'),
         'eval_config': {
             'chunk_exec': args.chunk_exec,
