@@ -58,7 +58,10 @@ with failures included, (3) neutral branch + CFG trained properly (A<0 → neutr
 (4) recovery branches from own failures (not just synthetic inject), (5) sliding
 window of fresh scripted generations with replacement, (6) optional public LiftPot
 demos. Evaluate each on the 70-seed set, one change at a time.
-**No jobs running; GPUs/port 8765 free.**
+**ACTIVE: RL v7 continuation 160k→170k** — same fixed-signal success-only recipe,
+`runs/liftpot_rl_v7_fixed`, driver `/tmp/opencode/run_v7_cont_170k.sh` (log
+`/tmp/opencode/v7_cont_170k.log`, `REQUIRE_BC_GATE=0` since LATEST=160k), 140-seed
+eval at 170k (~60 min).
 **RL v7 (fixed-signal success-only) DONE — NEW BEST: 128/140 = 0.914 success,
 tp 0.954, score 0.925** (`runs/liftpot_rl_v7_fixed`, 150k→160k, 2,490 s, 35 rounds,
 219/280=78.2% rollout success; same clean_v3 recipe but success-only + fixed
