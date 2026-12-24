@@ -32,6 +32,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from roboeval_sol.data.advantages import compute_advantages  # noqa: E402
+from roboeval_sol.sim.metric_recorder import (  # noqa: E402
+    MetricRecorder,
+    m_run_row,
+    stage_row,
+)
 from roboeval_sol.data.store import StoreWriter, encode_jpeg  # noqa: E402
 from roboeval_sol.data.tasks import (  # noqa: E402
     BUDGET_SECONDS,
@@ -168,6 +173,10 @@ def main() -> int:
                    help="camera names omitted from the policy request (still recorded in stores)")
     p.add_argument("--seed-noise", action="store_true",
                    help="derive flow noise seeds from (env seed, rollout, policy call) for reproducible runs")
+    p.add_argument("--score-exact-advantages", action="store_true",
+                   help="compute score-exact RDS advantages instead of outcome-delta GAE")
+    p.add_argument("--adv-use-pred-value", action="store_true",
+                   help="with --score-exact-advantages: use the damped predicted-value baseline")
     p.add_argument("--timeout", type=float, default=300.0)
     a = p.parse_args()
     hidden_cameras = set(a.hide_cameras or [])
@@ -212,8 +221,16 @@ def main() -> int:
             for r_idx in range(a.rollouts_per_seed):
                 rng = np.random.default_rng(seed * 1000 + r_idx)
                 obs, info = env.reset(seed=seed)
+                recorder = None
+                try:
+                    recorder = MetricRecorder()
+                    recorder.attach(env)
+                except Exception as exc:  # noqa: BLE001 - recorder is optional diagnostics
+                    print(f"{family} seed={seed}: metric recorder unavailable: {exc}", flush=True)
+                    recorder = None
                 states, grippers, actions = [], [], []
                 outcomes, stage_flags, metrics_run = [], [], []
+                m_run, ev_acc_series = [], []
                 pred_success, pred_completion, pred_stage, pred_togo = [], [], [], []
                 images = {c: [] for c in a.cameras}
                 pending: list[np.ndarray] = []
@@ -237,9 +254,6 @@ def main() -> int:
                         img_bytes[c] = b
                     states.append(np.asarray(obs["proprioception"], np.float32))
                     grippers.append(np.asarray(obs["proprioception_grippers"], np.float32))
-                    outcomes.append(_step_outcome(info))
-                    stage_flags.append(_stage_flags(info))
-                    metrics_run.append(_metrics_run(info, t, 20))
                     pred_success.append(float(latest_pred["success_pred"]))
                     pred_completion.append(float(latest_pred["completion_pred"]))
                     ps = list(latest_pred["stage_pred"]) + [0.0] * 5
@@ -293,6 +307,12 @@ def main() -> int:
                     action = np.clip(action, env.action_space.low, env.action_space.high)
                     actions.append(clean_action)
                     obs, _, terminated, truncated, info_final = env.step(action)
+                    # Post-step running metrics aligned with the frame of this action
+                    # (Ilia's recorder convention; step_increments expects m_run[t] post-action).
+                    outcomes.append(_step_outcome(info_final))
+                    stage_flags.append(_stage_flags(info_final))
+                    metrics_run.append(_metrics_run(info_final, t, 20))
+                    m_run.append(m_run_row(info_final, t))
                     t += 1
                     if env.success:
                         termination = "success"
@@ -313,6 +333,15 @@ def main() -> int:
                     0.7 * float(success) + 0.3 * float(raw.get("subtask_progress", 0.0))
                 )
                 terminal_outcome = 0.7 * float(bool(success)) + 0.3 * float(raw.get("subtask_progress", 0.0))
+                if recorder is not None:
+                    rb_counts, ev_acc = recorder.take()
+                else:
+                    rb_counts = np.zeros((t, 3), np.float32)
+                    ev_acc = np.zeros((t, 8), np.float64)
+                if len(rb_counts) != t:
+                    rb_counts = np.resize(rb_counts, (t, 3)).astype(np.float32)
+                if len(ev_acc) != t:
+                    ev_acc = np.resize(ev_acc, (t, 8)).astype(np.float64)
                 arrays = {
                     "state": np.stack(states).astype(np.float32),
                     "state_gripper": np.stack(grippers).astype(np.float32),
@@ -320,6 +349,9 @@ def main() -> int:
                     "outcome": np.asarray(outcomes, np.float32),
                     "stage_flags": np.stack(stage_flags).astype(np.float32),
                     "metrics_run": np.stack(metrics_run).astype(np.float32),
+                    "m_run": np.stack(m_run).astype(np.float64),
+                    "rb_counts": rb_counts.astype(np.float32),
+                    "ev_acc": ev_acc.astype(np.float64),
                     "pred_success": np.asarray(pred_success, np.float32),
                     "pred_completion": np.asarray(pred_completion, np.float32),
                     "pred_stage": np.stack(pred_stage).astype(np.float32),
@@ -335,6 +367,10 @@ def main() -> int:
                     "termination": termination,
                     "steps": int(t),
                     "max_steps": int(max_steps),
+                    "budget_steps": int(max_steps),
+                    "stage_count": int(STAGE_COUNT[family]),
+                    "stage_flags_reset": [0] * 5,
+                    "t0": 0,
                     "metrics": metrics,
                     "score": float(score),
                     "terminal_outcome": float(terminal_outcome),
@@ -358,7 +394,11 @@ def main() -> int:
         env.close()
     writer.close()
     if writer.num_frames > 0:
-        compute_advantages([out])
+        compute_advantages(
+            [out],
+            score_exact=bool(a.score_exact_advantages),
+            use_pred_value=bool(a.adv_use_pred_value),
+        )
     (out / "summary.json").write_text(json.dumps({
         "episodes": summary,
         "seconds": round(time.time() - t_all, 1),

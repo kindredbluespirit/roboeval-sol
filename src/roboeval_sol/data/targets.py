@@ -113,13 +113,31 @@ def episode_value_summary(ep: dict, arrays: dict, start: int, length: int) -> di
     family = ep["family"]
     J = STAGE_COUNT[family]
     success = bool(ep.get("success", False))
-    sf = arrays.get("stage_flags")
-    if sf is not None:
-        stage_flags = np.asarray(sf)[start: start + length]
+    if "m_run" in arrays and "ev_acc" in arrays and "stage_flags" in arrays:
+        # Exact per-step increments (score_reward) -> togo targets include the fail fine
+        # and decomposable jerk/coordination averages.
+        from . import score_reward as sr
+
+        sl = {
+            k: np.asarray(arrays[k])[start: start + length]
+            for k in ("m_run", "stage_flags", "ev_acc", "rb_counts")
+            if k in arrays
+        }
+        meta = dict(ep)
+        meta.setdefault("budget_steps", round(BUDGET_SECONDS[family] * CONTROL_HZ))
+        meta.setdefault("stage_count", J)
+        meta.setdefault("termination", "budget")
+        incr = sr.step_increments(sl, meta)
+        togo = sr.togo_targets(incr, family)
+        first = sr.stage_first_reach(sl["stage_flags"], J, ep.get("stage_flags_reset"))
     else:
-        stage_flags = np.zeros((length, MAX_STAGES), np.float32)
-    first = stage_first_reach(stage_flags, family)
-    togo = togo_targets(ep, arrays, start, length)
+        sf = arrays.get("stage_flags")
+        if sf is not None:
+            stage_flags = np.asarray(sf)[start: start + length]
+        else:
+            stage_flags = np.zeros((length, MAX_STAGES), np.float32)
+        first = stage_first_reach(stage_flags, family)
+        togo = togo_targets(ep, arrays, start, length)
     return {
         "success": float(success),
         "stage_first": first,

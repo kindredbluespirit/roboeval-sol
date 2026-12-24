@@ -23,9 +23,11 @@ def _step_metrics(info: dict, family: str):
         from roboeval.challenge import results as res, scoring
         raw = res.to_jsonable(info)
         m = res.episode_metrics(raw, 0, 20)
-        return float(raw.get('subtask_progress', 0.0)), float(scoring.task_scores(family, m)['score'])
+        ts = scoring.task_scores(family, m)
+        comps = {k: float(ts.get(k, 0.0)) for k in ("outcome", "safety", "efficiency", "coordination")}
+        return float(raw.get('subtask_progress', 0.0)), float(ts['score']), comps
     except Exception:
-        return float(info.get('subtask_progress', 0.0)), 0.0
+        return float(info.get('subtask_progress', 0.0)), 0.0, {}
 
 
 def main():
@@ -164,11 +166,12 @@ def main():
                 break
         success = termination == 'success' or bool(env.success)
         n_success += int(success)
-        tp, score = _step_metrics(info_final, family)
+        tp, score, components = _step_metrics(info_final, family)
         rec = {
             'family': family, 'seed': seed, 'variation': variation,
             'termination': termination, 'steps': t, 'success': bool(success),
-            'tp': tp, 'score': score, 'checkpoint': meta.get('checkpoint'),
+            'tp': tp, 'score': score, 'score_components': components,
+            'checkpoint': meta.get('checkpoint'),
         }
         records.append(rec)
         print(f"ep {i+1:2d}/{args.episodes} seed={seed} {termination:8s} steps={t:3d}/{max_steps} tp={tp:.2f} score={score:.3f}", flush=True)
@@ -180,6 +183,10 @@ def main():
         'success': n_success / max(len(records), 1),
         'tp': sum(r['tp'] for r in records) / max(len(records), 1),
         'score': sum(r['score'] for r in records) / max(len(records), 1),
+        'score_components': {
+            k: sum(float(r.get('score_components', {}).get(k, 0.0)) for r in records) / max(len(records), 1)
+            for k in ('outcome', 'safety', 'efficiency', 'coordination')
+        },
         'checkpoint': meta.get('checkpoint'),
         'eval_config': {
             'chunk_exec': args.chunk_exec,

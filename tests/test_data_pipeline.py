@@ -246,3 +246,68 @@ def test_dataset_rollout_success_only_zeroes_failed_episode_weights(tmp_path):
     assert np.all(ds.weights[6:18] == 0.0)
     assert np.all(ds.weights[18:26] > 0.0)
     assert ds.weights.sum() == pytest.approx(1.0)
+
+
+def test_score_reward_gradient_at_human_reference():
+    from roboeval_sol.data import score_reward as sr
+
+    ref = sr.HUMAN_REFERENCE["LiftPot"]
+    mbar = [1.0, 1.0] + [ref[k] for k in sr.BEHAVIOUR]
+    s, g = sr.task_score_and_grad("LiftPot", mbar)
+    assert s == pytest.approx(1.0)
+    assert g[sr.MI["success"]] == pytest.approx(0.7)
+    assert g[sr.MI["tp"]] == pytest.approx(0.3)
+    for k in sr.BEHAVIOUR:
+        assert g[sr.MI[k]] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_score_exact_advantages_and_increment_reconcile(tmp_path):
+    from roboeval_sol.data import score_reward as sr
+
+    root = tmp_path / "rollout_exact"
+    T = 5
+    m_run = np.zeros((T, 13), np.float32)
+    m_run[:, sr.MI["ct"]] = np.arange(1, T + 1) / 20.0
+    m_run[:, sr.MI["success"]] = [0, 0, 0, 0, 1]
+    m_run[:, sr.MI["cpl"]] = np.linspace(0.1, 0.5, T)
+    m_run[:, sr.MI["jpl"]] = np.linspace(0.2, 1.0, T)
+    m_run[:, sr.MI["opl"]] = np.linspace(0.1, 0.5, T)
+    stage_flags = np.zeros((T, 5), np.float32)
+    stage_flags[2:, 0] = 1.0  # one of 4 stages
+    arrays = {
+        "state": np.zeros((T, 36), np.float32),
+        "state_gripper": np.zeros((T, 2), np.float32),
+        "actions": _actions(T, 4),
+        "outcome": np.zeros(T, np.float32),
+        "stage_flags": stage_flags,
+        "metrics_run": np.zeros((T, 11), np.float32),
+        "m_run": m_run,
+        "rb_counts": np.zeros((T, 3), np.float32),
+        "ev_acc": np.zeros((T, 8), np.float64),
+        "pred_success": np.linspace(0.1, 0.9, T).astype(np.float32),
+        "pred_completion": np.linspace(0.0, 1.0, T).astype(np.float32),
+        "pred_stage": np.full((T, 5), 0.5, np.float32),
+        "pred_togo": np.zeros((T, 11), np.float32),
+    }
+    metrics = {
+        "success": 1.0, "tp": 0.25, "cpl": 0.5, "jpl": 1.0, "opl": 0.5, "ct": T / 20.0,
+        "scc": 0.0, "ecc": 0.0, "sc": 0.0, "mjj": 0.0, "mcj": 0.0, "bavd": 0.0, "bgvd": 0.0,
+    }
+    incr = sr.step_increments(arrays, {"family": "LiftPot", "termination": "success",
+                                      "budget_steps": 200, "stage_count": 4,
+                                      "stage_flags_reset": [0] * 5, "t0": 0})
+    np.testing.assert_allclose(incr.sum(0), sr._as_vec(metrics), atol=1e-6)
+    images = {"head": [encode_jpeg(np.zeros((8, 8, 3), np.uint8), 90) for _ in range(T)]}
+    w = StoreWriter(root, cameras=["head"])
+    w.add_episode(arrays, images, {
+        "family": "LiftPot", "variation": "PositionAndOrientation", "source": "rollout",
+        "seed": 1, "rollout": 0, "success": True, "termination": "success",
+        "steps": T, "max_steps": 200, "budget_steps": 200, "stage_count": 4,
+        "stage_flags_reset": [0] * 5, "t0": 0, "metrics": metrics,
+    })
+    w.close()
+    res = compute_advantages([root], score_exact=True, completion_weight=0.3)
+    assert res["score_exact"] and res["frames"] == T
+    a = StoreReader(root).arrays["advantage"]
+    assert a.shape == (T,) and np.isfinite(a).all()
+    assert np.std(a) > 0

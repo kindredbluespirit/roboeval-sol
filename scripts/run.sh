@@ -55,6 +55,10 @@ SCRIPTED_WEIGHT="${SCRIPTED_WEIGHT:-1.0}"
 ROLLOUT_WEIGHT="${ROLLOUT_WEIGHT:-1.0}"
 ROLLOUT_SUCCESS_ONLY="${ROLLOUT_SUCCESS_ONLY:-0}"
 SCRIPTED_FORCE_ACTIVE="${SCRIPTED_FORCE_ACTIVE:-1}"
+ADV_SCORE_EXACT="${ADV_SCORE_EXACT:-0}"
+ADV_USE_PRED_VALUE="${ADV_USE_PRED_VALUE:-0}"
+ADV_LAM="${ADV_LAM:-0.95}"
+ADV_COMPLETION_WEIGHT="${ADV_COMPLETION_WEIGHT:-0.3}"
 SCRIPTED_DECAY="${SCRIPTED_DECAY:-1.0}"
 SCRIPTED_DECAY_STEPS="${SCRIPTED_DECAY_STEPS:-1000}"
 BETA1="${BETA1:-0.9}"
@@ -97,6 +101,7 @@ export COLLECT_EPISODES ROLLOUTS_PER_SEED NOISE CHUNK_EXEC COLLECT_CHUNK_EXEC EV
 export TASK
 export BC_STEPS BC_GATE_SUCCESS BC_GATE_TP REQUIRE_BC_GATE ROLLOUT_WINDOW ROLLOUT_DECAY ROLLOUT_DECAY_STEPS
 export SCRIPTED_WEIGHT ROLLOUT_WEIGHT USE_CFG CFG_WEIGHT ROLLOUT_SUCCESS_ONLY SCRIPTED_FORCE_ACTIVE SCRIPTED_ROUND_EVERY SCRIPTED_DECAY SCRIPTED_DECAY_STEPS
+export ADV_SCORE_EXACT ADV_USE_PRED_VALUE ADV_LAM ADV_COMPLETION_WEIGHT
 export BETA1 BETA2 WARMUP_STEPS DECAY_STEPS MIN_LR
 export SAVE_EVERY LOG_EVERY REFRESH_EVERY TRAIN_GPU SERVE_GPU LOOP_ROUNDS LOOP_SLEEP SERVER_URL
 export EVAL_GUI_EPISODES EVAL_GUI_DISPLAY
@@ -309,6 +314,9 @@ do_train() {
   local success_arg=()
   if [[ "$ROLLOUT_SUCCESS_ONLY" == "1" ]]; then success_arg=(--rollout-success-only); fi
   if [[ "$SCRIPTED_FORCE_ACTIVE" == "1" ]]; then success_arg+=(--scripted-force-active); fi
+  local adv_args=(--adv-lam "$ADV_LAM" --adv-completion-weight "$ADV_COMPLETION_WEIGHT")
+  if [[ "$ADV_SCORE_EXACT" == "1" ]]; then adv_args+=(--score-exact-advantages); fi
+  if [[ "$ADV_USE_PRED_VALUE" == "1" ]]; then adv_args+=(--adv-use-pred-value); fi
   if [[ $FG -eq 1 ]]; then
     log_section "$LOG_DIR/train.log" "train (fg)"
     env PYTHONPATH="$ROOT/src" CUDA_VISIBLE_DEVICES="$TRAIN_GPU" "$TRAIN_PY" "$ROOT/scripts/train.py" \
@@ -318,7 +326,7 @@ do_train() {
       --rollout-window "$ROLLOUT_WINDOW" --rollout-decay "$ROLLOUT_DECAY" --rollout-decay-steps "$ROLLOUT_DECAY_STEPS" \
       --scripted-weight "$SCRIPTED_WEIGHT" --rollout-weight "$ROLLOUT_WEIGHT" \
       --scripted-decay "$SCRIPTED_DECAY" --scripted-decay-steps "$SCRIPTED_DECAY_STEPS" \
-      "${success_arg[@]}" \
+      "${success_arg[@]}" "${adv_args[@]}" \
       --save-every "$SAVE_EVERY" --log-every "$LOG_EVERY" --refresh-every "$REFRESH_EVERY" \
       --resume "${resume_from_args[@]}" "$@" 2>&1 | tee -a "$LOG_DIR/train.log"
     return
@@ -332,7 +340,7 @@ do_train() {
     --rollout-window "$ROLLOUT_WINDOW" --rollout-decay "$ROLLOUT_DECAY" --rollout-decay-steps "$ROLLOUT_DECAY_STEPS" \
     --scripted-weight "$SCRIPTED_WEIGHT" --rollout-weight "$ROLLOUT_WEIGHT" \
     --scripted-decay "$SCRIPTED_DECAY" --scripted-decay-steps "$SCRIPTED_DECAY_STEPS" \
-    "${success_arg[@]}" \
+    "${success_arg[@]}" "${adv_args[@]}" \
     --save-every "$SAVE_EVERY" --log-every "$LOG_EVERY" --refresh-every "$REFRESH_EVERY" \
     --resume "${resume_from_args[@]}" "$@" >> "$LOG_DIR/train.log" 2>&1 < /dev/null &
   echo $! > "$(pid_file trainer)"
@@ -395,6 +403,8 @@ do_collect_round() {
   )
   if [[ "$USE_CFG" == "1" ]]; then cmd+=(--use-cfg); fi
   if [[ -n "$CFG_WEIGHT" ]]; then cmd+=(--cfg-weight "$CFG_WEIGHT"); fi
+  if [[ "$ADV_SCORE_EXACT" == "1" ]]; then cmd+=(--score-exact-advantages); fi
+  if [[ "$ADV_USE_PRED_VALUE" == "1" ]]; then cmd+=(--adv-use-pred-value); fi
   if [[ -d "$out" ]]; then cmd+=(--overwrite); fi
   if [[ $# -gt 0 ]]; then cmd+=("$@"); fi
   log_section "$LOG_DIR/collect.log" "collect $round"

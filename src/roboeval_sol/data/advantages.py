@@ -77,6 +77,139 @@ def _gae(rewards: np.ndarray, values: np.ndarray, lam: float) -> np.ndarray:
     return out
 
 
+def _compute_score_exact_advantages(
+    paths: Sequence[str | Path] | Iterable[str | Path],
+    *,
+    lam: float,
+    pos_threshold: float,
+    clip: float,
+    use_pred_value: bool,
+    completion_weight: float,
+) -> dict:
+    """Score-exact RDS linearised rewards + completion shaping + GAE (Ilia-style)."""
+    from . import score_reward as sr
+    from .tasks import BUDGET_SECONDS, CONTROL_HZ, STAGE_COUNT
+
+    roots = list_stores(paths)
+    if not roots:
+        raise FileNotFoundError(f"No stores found under {list(paths)}")
+    readers = [StoreReader(r) for r in roots]
+    # 1) score weights g_f from successful episodes in this pool
+    succ_vecs: dict[str, list[np.ndarray]] = defaultdict(list)
+    for r in readers:
+        for e in r.episodes:
+            if e.get("source") in ("scripted", "recovery") or e.get("termination") == "error":
+                continue
+            fam = e.get("family")
+            if fam:
+                succ_vecs.setdefault(fam, [])
+            if e.get("success") and e.get("metrics"):
+                succ_vecs[fam].append(sr._as_vec(e["metrics"]))
+    g = sr.score_weights(succ_vecs)
+    log.info(
+        "score-exact g: %s",
+        {fam: [round(float(x), 3) for x in vec] for fam, vec in g.items()},
+    )
+    # 2) per-episode rewards / returns / value blocks
+    records = []
+    for ri, (root, r) in enumerate(zip(roots, readers)):
+        if not r.episodes or "actions" not in r.arrays:
+            continue
+        if not all(k in r.arrays for k in ("m_run", "ev_acc", "stage_flags")):
+            log.warning("score_exact: %s lacks m_run/ev_acc/stage_flags; skipping", root)
+            continue
+        for e in r.episodes:
+            if e.get("source") in ("scripted", "recovery") or e.get("termination") == "error":
+                continue
+            st, n = int(e["start"]), int(e["length"])
+            if n <= 0:
+                continue
+            fam = e["family"]
+            if fam not in g:
+                continue
+            keys = ("m_run", "stage_flags", "ev_acc", "rb_counts", "pred_completion",
+                    "pred_success", "pred_stage", "pred_togo")
+            sl = {k: np.asarray(r.arrays[k])[st: st + n] for k in keys if k in r.arrays}
+            meta = dict(e)
+            meta.setdefault("budget_steps", round(BUDGET_SECONDS[fam] * CONTROL_HZ))
+            meta.setdefault("stage_count", STAGE_COUNT[fam])
+            meta.setdefault("termination", "budget")
+            incr = sr.step_increments(sl, meta)
+            rew = sr.step_rewards(incr, g[fam])
+            if completion_weight > 0 and "pred_completion" in sl:
+                C = sr.ema_hold(sl["pred_completion"], 0.2)
+                rew = rew + sr.completion_rewards(C, bool(e.get("success", False)), completion_weight)
+            G = sr.returns_to_go(rew)
+            Vo = Vb = None
+            if use_pred_value and all(k in sl for k in ("pred_success", "pred_stage", "pred_togo")):
+                preds = {"success": sl["pred_success"], "stage": sl["pred_stage"], "togo": sl["pred_togo"]}
+                J = int(meta["stage_count"])
+                fb = sr.flags_before(sl["stage_flags"], meta.get("stage_flags_reset"))
+                Vo, Vb = sr.value_blocks(preds, fb, g[fam], fam, J, completion_weight)
+            records.append({
+                "ri": ri, "root": root, "reader": r, "ep": e, "st": st, "n": n,
+                "fam": fam, "rew": rew, "G": G, "Vo": Vo, "Vb": Vb,
+                "ep_id": f"{ri}:{int(e.get('episode_index', 0))}:{st}",
+            })
+    if not records:
+        log.warning("compute_advantages(score_exact): no usable rollout episodes found")
+        return {"stores": 0, "frames": 0}
+    # 3) optional damped value baseline (fit alpha per family on this pool)
+    alphas: dict[str, float] = {}
+    if use_pred_value:
+        by_fam = defaultdict(list)
+        for i, rec in enumerate(records):
+            if rec["Vo"] is not None:
+                by_fam[rec["fam"]].append(i)
+        for fam, idxs in by_fam.items():
+            G = np.concatenate([records[i]["G"] for i in idxs])
+            Vo = np.concatenate([records[i]["Vo"] for i in idxs])
+            Vb = np.concatenate([records[i]["Vb"] for i in idxs])
+            ep_id = np.concatenate([np.full(records[i]["n"], i) for i in idxs])
+            a = sr.fit_alpha(G, Vo, Vb, ep_id)
+            alphas[fam] = a
+            log.info("score_exact baseline alpha[%s]=%.3f", fam, a)
+    # 4) GAE + per-family normalisation + write
+    adv_per_root = [np.full(len(r), np.nan, np.float64) for r in readers]
+    used_per_root = [np.zeros(len(r), bool) for r in readers]
+    by_fam_adv = defaultdict(list)
+    for rec in records:
+        if use_pred_value and rec["Vo"] is not None:
+            a = alphas.get(rec["fam"], 0.5)
+            V = a * (rec["Vo"] + rec["Vb"])
+        else:
+            V = np.zeros(rec["n"], np.float64)
+        A = sr.gae(rec["rew"], V, lam)
+        adv_per_root[rec["ri"]][rec["st"]: rec["st"] + rec["n"]] = A
+        used_per_root[rec["ri"]][rec["st"]: rec["st"] + rec["n"]] = True
+        by_fam_adv[rec["fam"]].append(A)
+    stats = {}
+    for fam, chunks in by_fam_adv.items():
+        vals = np.concatenate(chunks)
+        mean = float(vals.mean())
+        std = float(vals.std())
+        stats[fam] = (mean, std if std > 1e-8 else 1.0)
+    total_written = 0
+    for ri, (root, r) in enumerate(zip(roots, readers)):
+        if not used_per_root[ri].any():
+            continue
+        out = np.full(len(r), np.nan, np.float32)
+        for e in r.episodes:
+            st, n = int(e["start"]), int(e["length"])
+            if n <= 0 or not used_per_root[ri][st: st + n].any():
+                continue
+            mean, std = stats[e["family"]]
+            a = (adv_per_root[ri][st: st + n] - mean) / std - pos_threshold
+            out[st: st + n] = np.clip(a, -clip, clip).astype(np.float32)
+        write_array(root, "advantage", out)
+        total_written += int(np.isfinite(out).sum())
+        log.info("advantages(score_exact): %s -> %d frames", root, int(np.isfinite(out).sum()))
+    return {
+        "stores": len(roots), "frames": total_written, "families": sorted(stats),
+        "score_exact": True, "alphas": alphas,
+    }
+
+
 def compute_advantages(
     paths: Sequence[str | Path] | Iterable[str | Path],
     *,
@@ -84,12 +217,21 @@ def compute_advantages(
     pos_threshold: float = 0.0,
     clip: float = 2.0,
     use_pred_value: bool = False,
+    score_exact: bool = False,
+    completion_weight: float = 0.3,
 ) -> dict:
     """Compute and write ``advantage.npy`` into every rollout store under `paths`.
 
-    ``use_pred_value=False`` (default) uses a zero value baseline (outcome-delta
-    GAE); ``True`` uses the recorded ``pred_success``/``pred_stage`` head outputs.
+    ``score_exact=False`` (default) uses the legacy outcome-delta GAE;
+    ``use_pred_value=False`` uses a zero value baseline, ``True`` the recorded
+    head predictions. ``score_exact=True`` uses the linearised official RDS
+    reward + completion shaping (+ optional damped predicted-value baseline).
     """
+    if score_exact:
+        return _compute_score_exact_advantages(
+            paths, lam=lam, pos_threshold=pos_threshold, clip=clip,
+            use_pred_value=use_pred_value, completion_weight=completion_weight,
+        )
     roots = list_stores(paths)
     if not roots:
         raise FileNotFoundError(f"No stores found under {list(paths)}")

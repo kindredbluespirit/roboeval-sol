@@ -305,6 +305,12 @@ def main() -> int:
     p.add_argument("--rollout-weight", type=float, default=1.0)
     p.add_argument("--rollout-success-only", action="store_true",
                    help="train only on successful episodes from rollout stores (clean first-stage RL data)")
+    p.add_argument("--score-exact-advantages", action="store_true",
+                   help="linearised official RDS reward + completion shaping advantages (Ilia-style)")
+    p.add_argument("--adv-use-pred-value", action="store_true",
+                   help="with --score-exact-advantages: use the damped predicted-value baseline")
+    p.add_argument("--adv-lam", type=float, default=0.95)
+    p.add_argument("--adv-completion-weight", type=float, default=0.3)
     p.add_argument("--scripted-force-active", action="store_true",
                    help="legacy ablation: disable neutral advantage masking on scripted frames (default: off, Ilia-style)")
     p.add_argument("--resume-optimizer", action=argparse.BooleanOptionalAction, default=True,
@@ -451,7 +457,13 @@ def main() -> int:
                 decay_steps=args.rollout_decay_steps,
             )
             if rounds_now:
-                compute_advantages(rounds_now)
+                compute_advantages(
+                    rounds_now,
+                    lam=args.adv_lam,
+                    use_pred_value=args.adv_use_pred_value,
+                    score_exact=args.score_exact_advantages,
+                    completion_weight=args.adv_completion_weight,
+                )
         dataset = _build_dataset(
             scripted_paths=scripted_now,
             rollout_paths=rounds_now,

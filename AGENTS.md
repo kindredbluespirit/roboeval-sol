@@ -58,7 +58,28 @@ with failures included, (3) neutral branch + CFG trained properly (A<0 → neutr
 (4) recovery branches from own failures (not just synthetic inject), (5) sliding
 window of fresh scripted generations with replacement, (6) optional public LiftPot
 demos. Evaluate each on the 70-seed set, one change at a time.
-**No jobs running; GPUs/port 8765 free.**
+**ACTIVE: RL v6 score-exact + failures** — `runs/liftpot_rl_v6_score`, seeded clean_v3
+`step_150000`, driver `/tmp/opencode/run_rl_v6_score.sh` (log `/tmp/opencode/rl_v6_score.log`),
+stores `data/stores/ablations/clean_base` (liftpot + liftpot_seeds1000_clean, 151,349f),
+recipe same clean_v3 except `ROLLOUT_SUCCESS_ONLY=0`, `ADV_SCORE_EXACT=1`,
+`ADV_USE_PRED_VALUE=0`, `ADV_COMPLETION_WEIGHT=0` (150k→160k ~41 min + 70-seed eval
+with `--seed-noise` + score components).
+**CRITICAL BUG FIXED (commit just pushed): collector recorded stale reset `info` for
+`outcome`/`stage_flags`/`metrics_run`** — in `collect_rollouts.py` the loop used `info`
+from `env.reset` (never updated; `info_final` was updated instead), so every rollout
+store to date has constant/leaked running metrics, zero stage flags, zero outcomes
+(advantages were terminal-only and head targets stage/togo were garbage; explains
+aux losses ~0 and `pred_success` ~0.9999 on failed episodes). Fixed collector: post-step
+records aligned with actions, added Ilia's `MetricRecorder` (`rb_counts` [T,3],
+`ev_acc` [T,8]), `m_run` [T,13] running metrics; `targets.py` now builds exact togo
+targets from `score_reward` increments; new `data/score_reward.py` (hard-coded human
+medians) + `sim/metric_recorder.py`; `advantages.py` supports `score_exact=True`
+(linearised official RDS reward + completion shaping + optional damped predicted
+baseline); `train.py`/`run.sh` flags `ADV_SCORE_EXACT`/`ADV_USE_PRED_VALUE`/
+`ADV_LAMBDA`/`ADV_COMPLETION_WEIGHT`; verified on smoke episode: `step_increments`
+reconciles exactly to official metrics (maxdiff 0) and stage targets are correct.
+31 tests pass. Eval_gui now records score components (outcome/safety/efficiency/
+coordination).
 **Inference tuning on clean_v3 `step_150000` EXHAUSTED — no knob beats defaults.**
 Deterministic-noise (`--seed-noise`, commit `aec300a`: server `/act` accepts
 `noise_seed` with CPU torch.Generator noise) 70-seed sweep
