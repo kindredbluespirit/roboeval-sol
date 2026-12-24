@@ -307,6 +307,9 @@ def main() -> int:
                    help="norm_stats.json (default: <run>/norm_stats.json, computed if missing)")
     p.add_argument("--steps", type=int, default=1000, help="total optimizer steps")
     p.add_argument("--batch-size", type=int, default=4)
+    p.add_argument("--train-horizon", type=int, default=0,
+                   help="supervise only the first N action-chunk steps (0 = full chunk); "
+                        "matches inference chunk_exec when N < config.chunk_size")
     p.add_argument("--num-workers", type=int, default=0)
     p.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
     p.add_argument("--seed", type=int, default=0)
@@ -571,6 +574,10 @@ def main() -> int:
                 sig = new_sig
                 dataset, batch_iter = refresh(step_idx, f"refresh@{step_idx}")
         batch = next(batch_iter)
+        if args.train_horizon > 0 and "action_is_pad" in batch:
+            pad = batch["action_is_pad"].clone()
+            pad[:, args.train_horizon:] = True
+            batch["action_is_pad"] = pad
         batch = _to_device(batch, device)
         stats = algo.update(iter([batch]))
         step = step_idx + 1
