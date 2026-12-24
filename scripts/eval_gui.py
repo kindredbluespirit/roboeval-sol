@@ -57,6 +57,8 @@ def main():
     ap.add_argument('--recovery-server', default=None,
                     help='with --stall-recovery: URL of a separate recovery-specialist policy server '
                          'to hand the rest of the episode to (instead of the neutral branch)')
+    ap.add_argument('--recovery-noise-temperature', type=float, default=None,
+                    help='flow noise temperature for the recovery server (default: its own default 1.0)')
     ap.add_argument('--max-steps', type=int, default=0)
     ap.add_argument('--out', type=Path, default=None,
                     help='output directory for summary.json (default: runs/<family>/eval/gui_...)')
@@ -164,7 +166,10 @@ def main():
                         payload['cfg_weight'] = float(args.cfg_weight)
                 if args.num_steps is not None:
                     payload['num_steps'] = int(args.num_steps)
-                if args.noise_temperature is not None:
+                if req_url is not None:
+                    if args.recovery_noise_temperature is not None:
+                        payload['noise_temperature'] = float(args.recovery_noise_temperature)
+                elif args.noise_temperature is not None:
                     payload['noise_temperature'] = float(args.noise_temperature)
                 if args.seed_noise:
                     payload['noise_seed'] = int((seed * 1000003 + call_idx) & 0x7FFFFFFF)
@@ -238,6 +243,7 @@ def main():
             'seed_noise': bool(args.seed_noise),
             'stall_recovery': bool(args.stall_recovery),
             'recovery_server': args.recovery_server,
+            'recovery_noise_temperature': args.recovery_noise_temperature,
         },
     }
     print('SUMMARY', json.dumps({k: v for k, v in summary.items() if k != 'episodes'}), flush=True)
