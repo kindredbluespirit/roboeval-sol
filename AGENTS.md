@@ -58,13 +58,26 @@ with failures included, (3) neutral branch + CFG trained properly (A<0 → neutr
 (4) recovery branches from own failures (not just synthetic inject), (5) sliding
 window of fresh scripted generations with replacement, (6) optional public LiftPot
 demos. Evaluate each on the 70-seed set, one change at a time.
-**ACTIVE: deterministic-noise 70-seed chunk_exec {5,8,30/full-chunk} sweep on clean_v3
-`step_150000`** — driver `/tmp/opencode/det_chunk_sweep_150k.sh` (log
-`/tmp/opencode/det_chunk_sweep_150k.log`), outputs `runs/liftpot_inference_det_150k/`
-(~30 min). Includes 1-ep reproducibility smoke. Deterministic flow noise added in
-commit `aec300a`: server `/act` accepts `noise_seed` (CPU torch.Generator noise passed
-explicitly), `eval_gui`/`collect_rollouts` have `--seed-noise` (`(episode seed,
-policy call index)`), 29 tests pass.
+**No jobs running; GPUs/port 8765 free.**
+**Inference tuning on clean_v3 `step_150000` EXHAUSTED — no knob beats defaults.**
+Deterministic-noise (`--seed-noise`, commit `aec300a`: server `/act` accepts
+`noise_seed` with CPU torch.Generator noise) 70-seed sweep
+(`runs/liftpot_inference_det_150k/`, driver `/tmp/opencode/det_chunk_sweep_150k.sh`,
+log `/tmp/opencode/det_chunk_sweep_150k.log`):
+| config | 70-seed success | tp | score |
+|---|---|---|---|
+| chunk_exec=5 | 62/70 = 0.886 | 0.925 | 0.897 |
+| chunk_exec=8 | 62/70 = 0.886 | 0.914 | 0.893 |
+| chunk_exec=30/full chunk | 60/70 = 0.857 | 0.918 | 0.874 |
+Paired: chunk8 vs 5 5W/5L p=1.00; chunk30 vs 5 6W/8L p=0.79; chunk30 vs 8 7W/9L
+p=0.80. 1-ep reproduction with same noise_seed still differed steps 81 vs 78 (both
+success) — GPU numeric jitter remains, so 70-seed paired evals are needed (20-seed
+screens unreliable). Earlier unseeded screen conclusions (chunk8 1.000, CFG, hide cams,
+steps/temp) were noise: CFG does not help because clean_v3 force-active never trained a
+proper neutral branch; hide cameras is catastrophic (no camera dropout training);
+num_steps/temp neutral. Keep CHUNK_EXEC=5 (eval) and COLLECT_CHUNK_EXEC=0; next levers
+are training-recipe changes (value/Q heads + failure rollouts + score-exact advantages,
+neutral branch+CFG training, recovery branches, sliding fresh scripted gens).
 **chunk_exec=8 did NOT confirm** on unseeded 70-seed eval (`runs/liftpot_inference_confirm_150k`):
 **chunk8 59/70=0.843 tp 0.918 score 0.864** vs **chunk5 63/70=0.900 tp 0.932 score 0.909**
 (paired 7W/11L p=0.48); chunk5 std20 scored 1.000 this run vs 0.800 old and 0.950 screen —
