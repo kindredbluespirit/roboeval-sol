@@ -58,12 +58,31 @@ with failures included, (3) neutral branch + CFG trained properly (A<0 → neutr
 (4) recovery branches from own failures (not just synthetic inject), (5) sliding
 window of fresh scripted generations with replacement, (6) optional public LiftPot
 demos. Evaluate each on the 70-seed set, one change at a time.
-**ACTIVE: inference sweep on clean_v3 `step_150000`** — driver `/tmp/opencode/inference_sweep_150k.sh`
-(log `/tmp/opencode/inference_sweep_150k.log`), 20-seed screen (seeds 2000000-2019) of
-chunk_exec {4,5,6,8}, CFG {2,5,9}, hide front+external, num_steps {5,20}, noise_temperature
-{0.1,0.3}; outputs under `runs/liftpot_inference_sweep_150k/<tag>/`. New server/eval flags
-(num_steps, noise_temperature, hide-cameras) added in commit `516bde8` (+test, 29 tests pass).
-Promising configs get a 70-seed confirmation afterwards.
+**ACTIVE: 70-seed confirm chunk_exec=8 vs 5 on clean_v3 `step_150000`** — driver
+`/tmp/opencode/confirm_inference_150k.sh` (log `/tmp/opencode/inference_sweep_150k.log`
+overwritten? no: confirm log `/tmp/opencode/confirm_inference_150k.log`), outputs
+`runs/liftpot_inference_confirm_150k/<tag>_{std20,extra30,fresh20}` (~20 min).
+**Inference 20-seed screen on clean_v3 `step_150000` DONE** (driver
+`/tmp/opencode/inference_sweep_150k.sh`, results `runs/liftpot_inference_sweep_150k/`,
+seeds 2000000-2019; note eval flow noise is unseeded so run-to-run variance is large:
+chunk5 re-run got 0.950 vs old rl_v3_150000_std20 0.800 on same seeds):
+| config | success | tp | score |
+|---|---|---|---|
+| chunk_exec=8 | **1.000** | 0.975 | 0.992 |
+| chunk_exec=5 (re-run) | 0.950 | 0.975 | 0.957 |
+| chunk_exec=6 | 0.950 | 0.975 | 0.957 |
+| chunk_exec=4 | 0.850 | 0.925 | 0.871 |
+| cfg weight 5 | 0.950 | 0.950 | 0.950 |
+| cfg weight 2 | 0.750 | 0.838 | 0.775 |
+| cfg weight 9 | 0.900 | 0.912 | 0.902 |
+| hide front+external | **0.200** | 0.412 | 0.261 |
+| num_steps=5 / 20 | 0.900 / 0.900 | 0.925 / 0.938 | 0.904 / 0.910 |
+| noise_temp 0.1 / 0.3 | 0.950 / 0.950 | 0.975 / 0.975 | 0.957 / 0.957 |
+Conclusions (directional): chunk_exec=8 best candidate; CFG (any weight) does not beat
+no-CFG (model force-active, neutral branch not properly trained — expected); hiding
+front+external destroys performance (no camera-dropout training); num_steps 5/20 and
+noise_temp 0.1/0.3 neutral vs default. New server/eval flags added in commit `516bde8`
+(+test, 29 tests pass).
 **RL v5b DONE — no gain; fresh plain+inject data as currently weighted did not beat
 clean_v3.** `runs/liftpot_rl_v5b_scripted` 150k→160k (2,462 s, 35 rounds /
 211/280=75.4% rollout success, decay fixed x1.00 for all 4 scripted stores /
