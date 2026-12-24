@@ -52,6 +52,9 @@ def main():
     ap.add_argument('--stall-recovery', action='store_true',
                     help='detect a missed grasp/hover stall from observation and switch to the '
                          'neutral (unconditional) branch for the rest of the episode')
+    ap.add_argument('--recovery-server', default=None,
+                    help='with --stall-recovery: URL of a separate recovery-specialist policy server '
+                         'to hand the rest of the episode to (instead of the neutral branch)')
     ap.add_argument('--max-steps', type=int, default=0)
     ap.add_argument('--out', type=Path, default=None,
                     help='output directory for summary.json (default: runs/<family>/eval/gui_...)')
@@ -87,9 +90,9 @@ def main():
     meta = json.loads(urllib.request.urlopen(server + '/health', timeout=30).read())
     print(f"policy server checkpoint: {meta}", flush=True)
 
-    def act(payload):
+    def act(payload, url=None):
         req = urllib.request.Request(
-            server + '/act', data=json.dumps(payload).encode(), method='POST',
+            (url or server) + '/act', data=json.dumps(payload).encode(), method='POST',
             headers={'Content-Type': 'application/json'},
         )
         with urllib.request.urlopen(req, timeout=300) as r:
@@ -140,9 +143,17 @@ def main():
                     'task_id': TASK_TO_ID[family],
                     'episode_step': int(t),
                 }
+                req_url = None
                 if neutral_mode:
-                    payload['use_cfg'] = True
-                    payload['cfg_weight'] = 0.0
+                    if args.recovery_server:
+                        req_url = args.recovery_server.rstrip('/')
+                        if args.use_cfg:
+                            payload['use_cfg'] = True
+                        if args.cfg_weight is not None:
+                            payload['cfg_weight'] = float(args.cfg_weight)
+                    else:
+                        payload['use_cfg'] = True
+                        payload['cfg_weight'] = 0.0
                 else:
                     if args.use_cfg:
                         payload['use_cfg'] = True
@@ -155,7 +166,7 @@ def main():
                 if args.seed_noise:
                     payload['noise_seed'] = int((seed * 1000003 + call_idx) & 0x7FFFFFFF)
                     call_idx += 1
-                resp = act(payload)
+                resp = act(payload, req_url)
                 chunk = np.asarray(resp['actions_env'], np.float32)
                 n_exec = args.chunk_exec if args.chunk_exec > 0 else len(chunk)
                 pending = [chunk[k] for k in range(min(n_exec, len(chunk)))]
@@ -219,6 +230,7 @@ def main():
             'hide_cameras': sorted(hidden),
             'seed_noise': bool(args.seed_noise),
             'stall_recovery': bool(args.stall_recovery),
+            'recovery_server': args.recovery_server,
         },
     }
     print('SUMMARY', json.dumps({k: v for k, v in summary.items() if k != 'episodes'}), flush=True)
