@@ -35,6 +35,10 @@ Driver runs `run.sh up` → waits trainer exit → `down` → `serve` → `gui -
 std20/extra30/fresh20 → `down`, then writes `runs/v5b_ablation_results.json` with
 paired McNemar vs clean_v3 160k/150k and v5b. Stop with `scripts/run.sh down
 --task LiftPot --run <run>` for whichever run is active if aborting.
+INTERIM: plain-only **61/70 = 0.871, tp 0.914, score 0.883** (std20 16/20,
+extra30 26/30, fresh20 19/20) — ties base control v3_160k 62/70 (McNemar 6/7,
+p=1.0), directionally above v5b 56/70 (13/8, p=0.38); plain data is neutral.
+Inject-only training was at step 153,650 (~19:43 EST), eval next.
 **RL v5b DONE — no gain; fresh plain+inject data as currently weighted did not beat
 clean_v3.** `runs/liftpot_rl_v5b_scripted` 150k→160k (2,462 s, 35 rounds /
 211/280=75.4% rollout success, decay fixed x1.00 for all 4 scripted stores /
