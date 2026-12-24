@@ -58,13 +58,28 @@ with failures included, (3) neutral branch + CFG trained properly (A<0 → neutr
 (4) recovery branches from own failures (not just synthetic inject), (5) sliding
 window of fresh scripted generations with replacement, (6) optional public LiftPot
 demos. Evaluate each on the 70-seed set, one change at a time.
-**ACTIVE: RL v7 fixed-signal success-only control** — `runs/liftpot_rl_v7_fixed`,
-seeded clean_v3 `step_150000`, driver `/tmp/opencode/run_rl_v7_fixed.sh` (log
-`/tmp/opencode/rl_v7_fixed.log`), stores `clean_base` (151,349f), recipe same
-clean_v3 (success-only rollouts weight 3, force-active, LR 2.5e-6, batch 4,
-150k→160k) + fixed collector/targets + `ADV_SCORE_EXACT=1` (no failures, no
-completion shaping). Evaluates v7 on 70-seed det protocol + new 70-seed confirm set
-2000200-2000269, and v3_150k baseline on the confirm set (~70 min total).
+**No jobs running; GPUs/port 8765 free.**
+**RL v7 (fixed-signal success-only) DONE — NEW BEST: 128/140 = 0.914 success,
+tp 0.954, score 0.925** (`runs/liftpot_rl_v7_fixed`, 150k→160k, 2,490 s, 35 rounds,
+219/280=78.2% rollout success; same clean_v3 recipe but success-only + fixed
+collector/targets + `ADV_SCORE_EXACT=1`, no failures/completion shaping; driver
+`/tmp/opencode/run_rl_v7_fixed.sh`, log `/tmp/opencode/rl_v7_fixed.log`).
+Evaluated on 70-seed det protocol (std20/extra30/fresh20) + new confirm70 set
+2000200-2000269, and v3_150k baseline on confirm70:
+| eval | v7 | v3_150k baseline |
+|---|---|---|
+| 70-seed det | **65/70=0.929** tp .954 score .935 | 62/70=0.886 tp .925 score .897 |
+| confirm70 | **63/70=0.900** tp .954 score .915 | 59/70=0.843 tp .893 score .857 |
+| 140 combined | **128/140=0.914** tp .954 score .925 | 121/140=0.864 tp .909 score .877 |
+Paired: det 4W/1L p=.38, confirm 5W/1L p=.22, combined 9W/2L p≈0.065 (~one-sided .033).
+Score components v7: outcome 0.936/0.916, safety .996/.993, efficiency .990/.985,
+coordination .989/.987. Heads trained cleanly on successes: stage loss .065→.007,
+completion .0012→.0010, togo .002; last-round pred_completion calibrated (0.72-0.89
+success, 0.57 failure), pred_success saturated 1.0. Fixed-signal success-only recipe
+is now the reference; next candidates: continue v7 160k→170k/180k to see if still
+climbing, add completion shaping/neutral-CFG, or DAgger-style recovery from own
+failures (not yet implemented; synthetic inject was not DAgger and was evaluated
+with old broken/noisy protocol).
 **RL v6 (score-exact + failures, fixed collector) DONE — no gain (directional dip,
 p~0.3); rollout fixes verified and heads now train.** `runs/liftpot_rl_v6_score`
 150k→160k (2,460 s, 35 rounds, 211/272=77.6% rollout success). 70-seed deterministic
