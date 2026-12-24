@@ -166,6 +166,8 @@ def main() -> int:
                    help="scale of the initial flow noise (default 1.0)")
     p.add_argument("--hide-cameras", nargs="*", default=[],
                    help="camera names omitted from the policy request (still recorded in stores)")
+    p.add_argument("--seed-noise", action="store_true",
+                   help="derive flow noise seeds from (env seed, rollout, policy call) for reproducible runs")
     p.add_argument("--timeout", type=float, default=300.0)
     a = p.parse_args()
     hidden_cameras = set(a.hide_cameras or [])
@@ -215,6 +217,7 @@ def main() -> int:
                 pred_success, pred_completion, pred_stage, pred_togo = [], [], [], []
                 images = {c: [] for c in a.cameras}
                 pending: list[np.ndarray] = []
+                call_idx = 0
                 latest_pred = {
                     "success_pred": 0.0, "completion_pred": 0.0,
                     "stage_pred": [0.0] * 5, "togo_pred": [0.0] * 11,
@@ -261,6 +264,11 @@ def main() -> int:
                             req["num_steps"] = int(a.num_steps)
                         if a.noise_temperature is not None:
                             req["noise_temperature"] = float(a.noise_temperature)
+                        if a.seed_noise:
+                            req["noise_seed"] = int(
+                                ((seed * 1009 + r_idx) * 1000003 + call_idx) & 0x7FFFFFFF
+                            )
+                            call_idx += 1
                         resp = client.act(req)
                         latest_pred = {
                             "success_pred": resp.get("pred_success", 0.0),

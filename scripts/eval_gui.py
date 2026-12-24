@@ -45,6 +45,8 @@ def main():
                     help='scale of the initial flow noise (default 1.0)')
     ap.add_argument('--hide-cameras', nargs='*', default=[],
                     help='camera names to omit from the observation (send an empty padding mask)')
+    ap.add_argument('--seed-noise', action='store_true',
+                    help='derive the flow noise seed from (episode seed, policy call index) for reproducible evals')
     ap.add_argument('--max-steps', type=int, default=0)
     ap.add_argument('--out', type=Path, default=None,
                     help='output directory for summary.json (default: runs/<family>/eval/gui_...)')
@@ -106,6 +108,7 @@ def main():
             except Exception:
                 pass
         pending = []
+        call_idx = 0
         termination = 'budget'
         t = 0
         info_final = info
@@ -133,6 +136,9 @@ def main():
                     payload['num_steps'] = int(args.num_steps)
                 if args.noise_temperature is not None:
                     payload['noise_temperature'] = float(args.noise_temperature)
+                if args.seed_noise:
+                    payload['noise_seed'] = int((seed * 1000003 + call_idx) & 0x7FFFFFFF)
+                    call_idx += 1
                 resp = act(payload)
                 chunk = np.asarray(resp['actions_env'], np.float32)
                 n_exec = args.chunk_exec if args.chunk_exec > 0 else len(chunk)
@@ -182,6 +188,7 @@ def main():
             'num_steps': args.num_steps,
             'noise_temperature': args.noise_temperature,
             'hide_cameras': sorted(hidden),
+            'seed_noise': bool(args.seed_noise),
         },
     }
     print('SUMMARY', json.dumps({k: v for k, v in summary.items() if k != 'episodes'}), flush=True)

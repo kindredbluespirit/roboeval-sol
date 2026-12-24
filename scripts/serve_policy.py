@@ -14,7 +14,7 @@ POST /act JSON:
     {"proprio": [36], "grippers": [2], "images": {"head": "<base64 jpg>", ...},
      "task_id": int, "episode_step": int, "use_cfg": bool (optional),
      "cfg_weight": float (optional), "num_steps": int (optional),
-     "noise_temperature": float (optional)}
+     "noise_temperature": float (optional), "noise_seed": int (optional)}
 Response JSON:
     {"actions_env": [[14] * 30], "pred_success": float, "pred_completion": float,
      "pred_stage": [5], "pred_togo": [11], "checkpoint": "...", "step": int}
@@ -149,6 +149,14 @@ class PolicyServer:
                 value = req.get(key)
                 if value is not None:
                     cfg_kwargs[key] = int(value) if key == "num_steps" else float(value)
+            noise_seed = req.get("noise_seed")
+            if noise_seed is not None:
+                gen = torch.Generator(device="cpu")
+                gen.manual_seed(int(noise_seed) & 0x7FFFFFFF)
+                noise = torch.randn(
+                    (1, cfg.chunk_size, cfg.max_action_dim), generator=gen, dtype=torch.float32
+                ).to(device)
+                cfg_kwargs["noise"] = noise
             with torch.inference_mode():
                 actions, preds = policy.predict_action_chunk_with_preds(batch, **cfg_kwargs)
             actions = actions[0].detach().float().cpu().numpy()  # [H,14] normalised cumulative model actions
