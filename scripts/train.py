@@ -212,6 +212,9 @@ def _build_dataset(
     rollout_success_only: bool = False,
     scripted_force_active: bool = False,
     scripted_decays: dict[str, float] | None = None,
+    recovery_paths: list[Path] | None = None,
+    recovery_weight: float = 1.0,
+    recovery_advantage: float = -1.0,
 ) -> RoboEvalDataset:
     sources: list[StoreSource] = []
     if scripted_paths:
@@ -232,6 +235,20 @@ def _build_dataset(
                 # force-active is kept only as a legacy/ablation option.
                 force_advantage_active=scripted_force_active,
             ))
+    for root in recovery_paths or []:
+        n = _count_frames([root])
+        if n <= 0:
+            continue
+        sources.append(StoreSource(
+            paths=(str(root),),
+            name=f"recovery_{root.name}",
+            # Recovery/retry data is trained as the neutral (unconditional) branch so it
+            # does not conflict with normal demo labels on the active branch at inference.
+            fixed_advantage=float(recovery_advantage),
+            share=1.0,
+            weight_scale=max(float(n), 1.0) * recovery_weight,
+            force_advantage_active=bool(recovery_advantage >= 0.0),
+        ))
     if rollout_paths:
         decays = rollout_decays or {}
         for p in rollout_paths:
@@ -266,6 +283,12 @@ def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--run", type=Path, required=True)
     p.add_argument("--scripted-stores", nargs="*", type=Path, default=[Path("data/stores/scripted")])
+    p.add_argument("--recovery-stores", nargs="*", type=Path, default=[],
+                   help="DAgger recovery stores (trained as the neutral branch by default)")
+    p.add_argument("--recovery-weight", type=float, default=1.0,
+                   help="sampling weight multiplier for recovery stores")
+    p.add_argument("--recovery-advantage", type=float, default=-1.0,
+                   help="advantage label for recovery stores (<0 trains the neutral branch)")
     p.add_argument("--rollout-dir", type=Path, default=None,
                    help="completed rollout stores <dir>/*/DONE (default: <run>/rollouts)")
     p.add_argument("--bc-only", action="store_true",
@@ -338,8 +361,9 @@ def main() -> int:
 
     # discover stores
     scripted_roots = list_stores(args.scripted_stores)
+    recovery_roots = list_stores(args.recovery_stores) if args.recovery_stores else []
     rounds = [] if args.bc_only else _completed_rounds(rollout_dir)
-    all_data_stores = scripted_roots + rounds
+    all_data_stores = scripted_roots + recovery_roots + rounds
     if not all_data_stores:
         raise SystemExit(
             f"No scripted stores under {args.scripted_stores} and no completed rollout rounds under {rollout_dir}. "
@@ -464,6 +488,7 @@ def main() -> int:
                     score_exact=args.score_exact_advantages,
                     completion_weight=args.adv_completion_weight,
                 )
+        recovery_now = list_stores(args.recovery_stores) if args.recovery_stores else []
         dataset = _build_dataset(
             scripted_paths=scripted_now,
             rollout_paths=rounds_now,
@@ -476,6 +501,9 @@ def main() -> int:
             rollout_success_only=args.rollout_success_only,
             scripted_force_active=args.scripted_force_active,
             scripted_decays=scripted_decays_now,
+            recovery_paths=recovery_now,
+            recovery_weight=args.recovery_weight,
+            recovery_advantage=args.recovery_advantage,
         )
         loader = _make_iterator(dataset, args.batch_size, args.num_workers, args.seed + start_step)
         # infinite batch iterator
@@ -486,6 +514,8 @@ def main() -> int:
         mix = []
         for p in scripted_now:
             mix.append(f"{p.name}={_count_frames([p])}f x{scripted_decays_now.get(p.name, 1.0):.2f}")
+        for p in recovery_now:
+            mix.append(f"rec:{p.name}={_count_frames([p])}f x{args.recovery_weight:.2f}(A={args.recovery_advantage:+.1f})")
         if args.bc_only:
             mix.append("rollouts=off(bc-only)")
         else:
@@ -496,7 +526,7 @@ def main() -> int:
                 )
         msg = (
             f"[data] {tag}: dataset {len(dataset)} frames "
-            f"({len(scripted_now)} scripted stores, {len(rounds_now)} rollout rounds), "
+            f"({len(scripted_now)} scripted stores, {len(recovery_now)} recovery stores, {len(rounds_now)} rollout rounds), "
             f"cameras={[mk for mk, _ in dataset.camera_map]}, mix: {', '.join(mix) or 'none'}"
         )
         log.info("%s", msg)
@@ -509,6 +539,7 @@ def main() -> int:
     sig = (
         _round_signature([] if args.bc_only else _completed_rounds(rollout_dir)),
         _store_signature(args.scripted_stores),
+        _store_signature(args.recovery_stores or []),
     )
     # make an initial checkpoint so a parallel collector can start immediately
     if ckpt_before is None:
@@ -534,6 +565,7 @@ def main() -> int:
             new_sig = (
                 _round_signature(rounds_now),
                 _store_signature(args.scripted_stores),
+                _store_signature(args.recovery_stores or []),
             )
             if new_sig != sig:
                 sig = new_sig

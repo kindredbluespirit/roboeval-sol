@@ -52,6 +52,9 @@ ROLLOUT_WINDOW="${ROLLOUT_WINDOW:-6}"
 ROLLOUT_DECAY="${ROLLOUT_DECAY:-0.8}"
 ROLLOUT_DECAY_STEPS="${ROLLOUT_DECAY_STEPS:-1000}"
 SCRIPTED_WEIGHT="${SCRIPTED_WEIGHT:-1.0}"
+RECOVERY_STORES="${RECOVERY_STORES:-}"
+RECOVERY_WEIGHT="${RECOVERY_WEIGHT:-1.0}"
+RECOVERY_ADVANTAGE="${RECOVERY_ADVANTAGE:--1.0}"
 ROLLOUT_WEIGHT="${ROLLOUT_WEIGHT:-1.0}"
 ROLLOUT_SUCCESS_ONLY="${ROLLOUT_SUCCESS_ONLY:-0}"
 SCRIPTED_FORCE_ACTIVE="${SCRIPTED_FORCE_ACTIVE:-1}"
@@ -317,6 +320,11 @@ do_train() {
   local adv_args=(--adv-lam "$ADV_LAM" --adv-completion-weight "$ADV_COMPLETION_WEIGHT")
   if [[ "$ADV_SCORE_EXACT" == "1" ]]; then adv_args+=(--score-exact-advantages); fi
   if [[ "$ADV_USE_PRED_VALUE" == "1" ]]; then adv_args+=(--adv-use-pred-value); fi
+  local rec_args=()
+  if [[ -n "$RECOVERY_STORES" ]]; then
+    read -r -a REC_ARR <<< "$RECOVERY_STORES"
+    rec_args=(--recovery-stores "${REC_ARR[@]}" --recovery-weight "$RECOVERY_WEIGHT" --recovery-advantage "$RECOVERY_ADVANTAGE")
+  fi
   if [[ $FG -eq 1 ]]; then
     log_section "$LOG_DIR/train.log" "train (fg)"
     env PYTHONPATH="$ROOT/src" CUDA_VISIBLE_DEVICES="$TRAIN_GPU" "$TRAIN_PY" "$ROOT/scripts/train.py" \
@@ -326,7 +334,7 @@ do_train() {
       --rollout-window "$ROLLOUT_WINDOW" --rollout-decay "$ROLLOUT_DECAY" --rollout-decay-steps "$ROLLOUT_DECAY_STEPS" \
       --scripted-weight "$SCRIPTED_WEIGHT" --rollout-weight "$ROLLOUT_WEIGHT" \
       --scripted-decay "$SCRIPTED_DECAY" --scripted-decay-steps "$SCRIPTED_DECAY_STEPS" \
-      "${success_arg[@]}" "${adv_args[@]}" \
+      "${rec_args[@]}" "${success_arg[@]}" "${adv_args[@]}" \
       --save-every "$SAVE_EVERY" --log-every "$LOG_EVERY" --refresh-every "$REFRESH_EVERY" \
       --resume "${resume_from_args[@]}" "$@" 2>&1 | tee -a "$LOG_DIR/train.log"
     return
@@ -340,7 +348,7 @@ do_train() {
     --rollout-window "$ROLLOUT_WINDOW" --rollout-decay "$ROLLOUT_DECAY" --rollout-decay-steps "$ROLLOUT_DECAY_STEPS" \
     --scripted-weight "$SCRIPTED_WEIGHT" --rollout-weight "$ROLLOUT_WEIGHT" \
     --scripted-decay "$SCRIPTED_DECAY" --scripted-decay-steps "$SCRIPTED_DECAY_STEPS" \
-    "${success_arg[@]}" "${adv_args[@]}" \
+    "${rec_args[@]}" "${success_arg[@]}" "${adv_args[@]}" \
     --save-every "$SAVE_EVERY" --log-every "$LOG_EVERY" --refresh-every "$REFRESH_EVERY" \
     --resume "${resume_from_args[@]}" "$@" >> "$LOG_DIR/train.log" 2>&1 < /dev/null &
   echo $! > "$(pid_file trainer)"

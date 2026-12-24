@@ -49,6 +49,9 @@ def main():
                     help='camera names to omit from the observation (send an empty padding mask)')
     ap.add_argument('--seed-noise', action='store_true',
                     help='derive the flow noise seed from (episode seed, policy call index) for reproducible evals')
+    ap.add_argument('--stall-recovery', action='store_true',
+                    help='detect a missed grasp/hover stall from observation and switch to the '
+                         'neutral (unconditional) branch for the rest of the episode')
     ap.add_argument('--max-steps', type=int, default=0)
     ap.add_argument('--out', type=Path, default=None,
                     help='output directory for summary.json (default: runs/<family>/eval/gui_...)')
@@ -95,6 +98,10 @@ def main():
             raise RuntimeError(resp['error'])
         return resp
 
+    detector_cls = None
+    if args.stall_recovery:
+        from roboeval_sol.sim.stall import StallDetector
+        detector_cls = StallDetector
     n_success = 0
     records = []
     for i in range(args.episodes):
@@ -114,6 +121,9 @@ def main():
         termination = 'budget'
         t = 0
         info_final = info
+        detector = detector_cls(family) if detector_cls is not None else None
+        neutral_mode = False
+        stall_t = None
         next_tick = time.perf_counter()
         while t < max_steps:
             if not pending:
@@ -130,10 +140,14 @@ def main():
                     'task_id': TASK_TO_ID[family],
                     'episode_step': int(t),
                 }
-                if args.use_cfg:
+                if neutral_mode:
                     payload['use_cfg'] = True
-                if args.cfg_weight is not None:
-                    payload['cfg_weight'] = float(args.cfg_weight)
+                    payload['cfg_weight'] = 0.0
+                else:
+                    if args.use_cfg:
+                        payload['use_cfg'] = True
+                    if args.cfg_weight is not None:
+                        payload['cfg_weight'] = float(args.cfg_weight)
                 if args.num_steps is not None:
                     payload['num_steps'] = int(args.num_steps)
                 if args.noise_temperature is not None:
@@ -149,6 +163,13 @@ def main():
             action = np.clip(action, env.action_space.low, env.action_space.high)
             obs, _, terminated, truncated, info_final = env.step(action)
             t += 1
+            if detector is not None and not neutral_mode:
+                opening = np.asarray(obs['proprioception_grippers'], np.float64).ravel()[:2]
+                events = detector.on_step(action, opening, t)
+                if any(e in ('empty', 'motion') for e in events):
+                    neutral_mode = True
+                    stall_t = t
+                    pending = []  # drop remaining active-branch chunk actions
             if not args.no_gui:
                 env.render()
             next_tick += 1.0 / spec.CONTROL_FREQUENCY
@@ -172,6 +193,7 @@ def main():
             'termination': termination, 'steps': t, 'success': bool(success),
             'tp': tp, 'score': score, 'score_components': components,
             'checkpoint': meta.get('checkpoint'),
+            'stall_recovery_t': stall_t,
         }
         records.append(rec)
         print(f"ep {i+1:2d}/{args.episodes} seed={seed} {termination:8s} steps={t:3d}/{max_steps} tp={tp:.2f} score={score:.3f}", flush=True)
@@ -196,6 +218,7 @@ def main():
             'noise_temperature': args.noise_temperature,
             'hide_cameras': sorted(hidden),
             'seed_noise': bool(args.seed_noise),
+            'stall_recovery': bool(args.stall_recovery),
         },
     }
     print('SUMMARY', json.dumps({k: v for k, v in summary.items() if k != 'episodes'}), flush=True)
