@@ -53,6 +53,39 @@ log = logging.getLogger("serve_policy")
 MODEL_TO_ENV = {mk: cam for mk, cam in DEFAULT_CAMERA_MAP}
 
 
+def _rerank_scores(preds: dict, mode: str = "success"):
+    """Per-candidate best-of-K ranking score from prefix heads + WM-flow Q residual.
+
+    The WM-flow residual is relative to the (detached) prefix predictions, so
+    ``prefix + residual`` is the complete predicted psi = [success, stage x5, togo x11].
+    Higher score = better candidate.
+    """
+    succ = preds["success_pred"].float().reshape(-1)
+    stage = preds["stage_pred"].float()
+    togo = preds["togo_pred"].float()
+    resid = preds.get("wm_flow_resid")
+    if resid is not None:
+        resid = resid.float()
+        success_total = succ + resid[:, 0]
+        stage_total = stage + resid[:, 1: 1 + cfg_dim_stage(stage)]
+        togo_total = togo + resid[:, 1 + cfg_dim_stage(stage): 1 + cfg_dim_stage(stage) + togo.shape[1]]
+    else:
+        success_total, stage_total, togo_total = succ, stage, togo
+    if mode == "resid":
+        return resid[:, 0] if resid is not None else succ
+    if mode == "stage":
+        return -stage_total.mean(dim=1)
+    if mode == "togo":
+        return -togo_total.mean(dim=1)
+    if mode == "mix":
+        return success_total - 0.2 * stage_total.mean(dim=1) - 0.2 * togo_total.mean(dim=1)
+    return success_total
+
+
+def cfg_dim_stage(stage) -> int:
+    return int(stage.shape[1])
+
+
 def _decode_image(b64: str) -> np.ndarray:
     buf = np.frombuffer(base64.b64decode(b64), dtype=np.uint8)
     bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
@@ -151,6 +184,13 @@ class PolicyServer:
                     cfg_kwargs[key] = int(value) if key == "num_steps" else float(value)
             noise_seed = req.get("noise_seed")
             num_samples = max(1, int(req.get("num_samples", 1)))
+            rerank_samples = max(1, int(req.get("rerank_samples", 1)))
+            rerank_score = str(req.get("rerank_score", "success"))
+            rerank_margin = float(req.get("rerank_margin", 0.0))
+            rerank_threshold = req.get("rerank_threshold")
+            if rerank_threshold is not None:
+                rerank_threshold = float(rerank_threshold)
+            episode_seed = req.get("episode_seed")
             if noise_seed is not None:
                 gen = torch.Generator(device="cpu")
                 gen.manual_seed(int(noise_seed) & 0x7FFFFFFF)
@@ -158,8 +198,55 @@ class PolicyServer:
                     (1, cfg.chunk_size, cfg.max_action_dim), generator=gen, dtype=torch.float32
                 ).to(device)
                 cfg_kwargs["noise"] = noise
+            rerank_info = None
             with torch.inference_mode():
-                if num_samples > 1 and noise_seed is not None:
+                if rerank_samples > 1:
+                    # Best-of-K ranking: batch K flow-noise draws, score each with the
+                    # prefix value heads + WM-flow Q residual, execute the best chunk.
+                    batch_k = {
+                        k: v.expand(rerank_samples, *v.shape[1:]).contiguous()
+                        for k, v in batch.items()
+                    }
+                    noises = []
+                    for k in range(rerank_samples):
+                        if noise_seed is not None:
+                            gen = torch.Generator(device="cpu")
+                            gen.manual_seed((int(noise_seed) + k * 1000003) & 0x7FFFFFFF)
+                            nz = torch.randn(
+                                (cfg.chunk_size, cfg.max_action_dim), generator=gen, dtype=torch.float32
+                            )
+                            noises.append(nz)
+                        else:
+                            noises.append(torch.randn(cfg.chunk_size, cfg.max_action_dim, dtype=torch.float32))
+                    kw = dict(cfg_kwargs)
+                    kw["noise"] = torch.stack(noises, 0).to(device)
+                    actions_all, preds_all = policy.predict_action_chunk_with_preds(batch_k, **kw)
+                    if rerank_score == "random":
+                        # Diagnostic control: deterministic pseudo-random candidate choice.
+                        sel = (int(episode_seed or 0) * 7919 + int(req.get("episode_step", 0)) * 104729)
+                        score_list = [0.0] * rerank_samples
+                        best = int(sel % rerank_samples)
+                    else:
+                        scores = _rerank_scores(preds_all, rerank_score)
+                        score_list = [float(x) for x in scores.detach().float().cpu().numpy().reshape(-1)]
+                        best = int(torch.argmax(scores).item())
+                        if best != 0:
+                            # Default candidate 0 is the baseline deterministic flow noise; only
+                            # switch away when the candidate is clearly better or candidate 0 is risky.
+                            if score_list[0] + rerank_margin >= score_list[best]:
+                                best = 0
+                            elif rerank_threshold is not None and score_list[0] >= rerank_threshold:
+                                best = 0
+                    actions = actions_all[best: best + 1]
+                    preds = {k: v[best: best + 1] for k, v in preds_all.items()}
+                    rerank_info = {
+                        "rerank_index": best,
+                        "rerank_scores": score_list,
+                    }
+                    log.info("rerank seed=%s K=%d mode=%s scores=%s best=%d", episode_seed,
+                             rerank_samples, rerank_score,
+                             [round(x, 4) for x in score_list], best)
+                elif num_samples > 1 and noise_seed is not None:
                     # Monte-Carlo action average over K flow-noise draws (variance reduction)
                     acc = None
                     preds = None
@@ -187,7 +274,7 @@ class PolicyServer:
                 v = preds[name].detach().float().cpu().numpy().reshape(-1)
                 return [float(x) for x in v[:n]]
 
-            return {
+            out = {
                 "actions_env": actions_env.tolist(),
                 "pred_success": _pred("success_pred", 1)[0],
                 "pred_completion": _pred("completion_pred", 1)[0],
@@ -196,6 +283,9 @@ class PolicyServer:
                 "checkpoint": ckpt.name,
                 "step": self._step_of(ckpt),
             }
+            if rerank_info is not None:
+                out.update(rerank_info)
+            return out
 
 
 def _make_handler(server: PolicyServer):
@@ -252,7 +342,7 @@ def main() -> int:
     default_dev = "cuda:1" if torch.cuda.device_count() > 1 else ("cuda:0" if torch.cuda.is_available() else "cpu")
     p.add_argument("--device", default=default_dev)
     a = p.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", force=True)
     ckpt = a.checkpoint or (latest_checkpoint(a.run) if a.run else None)
     if ckpt is None:
         raise SystemExit("Provide --checkpoint or a --run containing policies/LATEST")

@@ -49,6 +49,15 @@ def main():
                     help='scale of the initial flow noise (default 1.0)')
     ap.add_argument('--num-samples', type=int, default=1,
                     help='average action chunks over this many flow-noise draws per call')
+    ap.add_argument('--rerank-samples', type=int, default=1,
+                    help='sample this many flow-noise action chunks per call and execute the one '
+                         'with the best value/Q score (best-of-K rerank)')
+    ap.add_argument('--rerank-score', default='success',
+                    help='best-of-K score: success | resid | stage | togo | mix')
+    ap.add_argument('--rerank-margin', type=float, default=0.0,
+                    help='keep candidate 0 (baseline noise) unless the best candidate beats it by > margin')
+    ap.add_argument('--rerank-threshold', type=float, default=None,
+                    help='keep candidate 0 whenever its score is >= this threshold (only rerank risky states)')
     ap.add_argument('--hide-cameras', nargs='*', default=[],
                     help='camera names to omit from the observation (send an empty padding mask)')
     ap.add_argument('--seed-noise', action='store_true',
@@ -148,6 +157,7 @@ def main():
                     'grippers': np.asarray(obs['proprioception_grippers'], np.float32).tolist(),
                     'images': images,
                     'task_id': TASK_TO_ID[family],
+                    'episode_seed': int(seed),
                     'episode_step': int(rec_t if (neutral_mode and args.recovery_server) else t),
                 }
                 req_url = None
@@ -175,6 +185,13 @@ def main():
                     payload['noise_temperature'] = float(args.noise_temperature)
                 if args.num_samples and args.num_samples > 1:
                     payload['num_samples'] = int(args.num_samples)
+                if args.rerank_samples and args.rerank_samples > 1:
+                    payload['rerank_samples'] = int(args.rerank_samples)
+                    payload['rerank_score'] = str(args.rerank_score)
+                    if args.rerank_margin:
+                        payload['rerank_margin'] = float(args.rerank_margin)
+                    if args.rerank_threshold is not None:
+                        payload['rerank_threshold'] = float(args.rerank_threshold)
                 if args.seed_noise:
                     payload['noise_seed'] = int((seed * 1000003 + call_idx) & 0x7FFFFFFF)
                     call_idx += 1
@@ -245,6 +262,8 @@ def main():
             'noise_temperature': args.noise_temperature,
             'hide_cameras': sorted(hidden),
             'seed_noise': bool(args.seed_noise),
+            'rerank_samples': int(args.rerank_samples),
+            'rerank_score': str(args.rerank_score),
             'stall_recovery': bool(args.stall_recovery),
             'recovery_server': args.recovery_server,
             'recovery_noise_temperature': args.recovery_noise_temperature,
