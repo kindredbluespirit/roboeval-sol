@@ -58,7 +58,13 @@ with failures included, (3) neutral branch + CFG trained properly (A<0 → neutr
 (4) recovery branches from own failures (not just synthetic inject), (5) sliding
 window of fresh scripted generations with replacement, (6) optional public LiftPot
 demos. Evaluate each on the 70-seed set, one change at a time.
-**No jobs running; GPUs/port 8765 free.**
+**ACTIVE: RL v7 fixed-signal success-only control** — `runs/liftpot_rl_v7_fixed`,
+seeded clean_v3 `step_150000`, driver `/tmp/opencode/run_rl_v7_fixed.sh` (log
+`/tmp/opencode/rl_v7_fixed.log`), stores `clean_base` (151,349f), recipe same
+clean_v3 (success-only rollouts weight 3, force-active, LR 2.5e-6, batch 4,
+150k→160k) + fixed collector/targets + `ADV_SCORE_EXACT=1` (no failures, no
+completion shaping). Evaluates v7 on 70-seed det protocol + new 70-seed confirm set
+2000200-2000269, and v3_150k baseline on the confirm set (~70 min total).
 **RL v6 (score-exact + failures, fixed collector) DONE — no gain (directional dip,
 p~0.3); rollout fixes verified and heads now train.** `runs/liftpot_rl_v6_score`
 150k→160k (2,460 s, 35 rounds, 211/272=77.6% rollout success). 70-seed deterministic
