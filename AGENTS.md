@@ -58,12 +58,24 @@ with failures included, (3) neutral branch + CFG trained properly (A<0 → neutr
 (4) recovery branches from own failures (not just synthetic inject), (5) sliding
 window of fresh scripted generations with replacement, (6) optional public LiftPot
 demos. Evaluate each on the 70-seed set, one change at a time.
-**ACTIVE: RL v6 score-exact + failures** — `runs/liftpot_rl_v6_score`, seeded clean_v3
-`step_150000`, driver `/tmp/opencode/run_rl_v6_score.sh` (log `/tmp/opencode/rl_v6_score.log`),
-stores `data/stores/ablations/clean_base` (liftpot + liftpot_seeds1000_clean, 151,349f),
-recipe same clean_v3 except `ROLLOUT_SUCCESS_ONLY=0`, `ADV_SCORE_EXACT=1`,
-`ADV_USE_PRED_VALUE=0`, `ADV_COMPLETION_WEIGHT=0` (150k→160k ~41 min + 70-seed eval
-with `--seed-noise` + score components).
+**No jobs running; GPUs/port 8765 free.**
+**RL v6 (score-exact + failures, fixed collector) DONE — no gain (directional dip,
+p~0.3); rollout fixes verified and heads now train.** `runs/liftpot_rl_v6_score`
+150k→160k (2,460 s, 35 rounds, 211/272=77.6% rollout success). 70-seed deterministic
+eval (`v6_score_160000_*`): **57/70 = 0.814 success, tp 0.904, score 0.839**; score
+components: outcome 0.841, safety 0.983, efficiency 0.987, coordination 0.981 → behavior
+is already near reference, **outcome/success is the bottleneck**. Paired vs v3_160k:
+5W/10L p=0.30; vs deterministic v3_150k (chunk5 62/70): 4W/9L p=0.27. Failures 13/70
+mostly tp 0.25-0.75 at budget. Positive signs: aux head losses now real and decreasing
+(success 0.075→0.023, stage 0.092→0.039); last-round heads calibrated (pred_success
+~0.8 for success, pred_completion 0.8 success vs 0.35 failure), so value baseline /
+completion shaping is now possible. Peaks: scripted action loss ~0.31 (unchanged),
+rollout action loss 0.98→0.44 (functions included). Recipe was same clean_v3 except
+`ROLLOUT_SUCCESS_ONLY=0`, `ADV_SCORE_EXACT=1`, `ADV_USE_PRED_VALUE=0`,
+`ADV_COMPLETION_WEIGHT=0`, stores `clean_base` (151,349f), driver
+`/tmp/opencode/run_rl_v6_score.sh` (log `/tmp/opencode/rl_v6_score.log`).
+Note: all 10k-step continuations from 150k with tweaks land 56-62/70 — 70-seed eval
+cannot resolve <5% differences; bigger eval sets needed for final decisions.
 **CRITICAL BUG FIXED (commit just pushed): collector recorded stale reset `info` for
 `outcome`/`stage_flags`/`metrics_run`** — in `collect_rollouts.py` the loop used `info`
 from `env.reset` (never updated; `info_final` was updated instead), so every rollout
