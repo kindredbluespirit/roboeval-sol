@@ -18,6 +18,31 @@ from roboeval_sol.data.store import encode_jpeg
 from roboeval_sol.data.tasks import TASK_TO_ID
 
 
+def _compose_demo_frame(obs: dict, seed: int, t: int, opening, status: str = ''):
+    import cv2
+    tiles = []
+    for label, key in (('external', 'external'), ('head', 'head'), ('front', 'front'), ('right_wrist', 'right_wrist')):
+        img = obs.get(f'rgb_{key}')
+        if img is None:
+            tile = np.zeros((256, 256, 3), np.uint8)
+        else:
+            arr = np.asarray(img)
+            if arr.ndim == 3 and arr.shape[0] == 3 and arr.shape[-1] != 3:
+                arr = np.transpose(arr, (1, 2, 0))
+            tile = cv2.resize(arr, (256, 256), interpolation=cv2.INTER_AREA)
+            tile = cv2.cvtColor(tile, cv2.COLOR_RGB2BGR)
+        cv2.putText(tile, label, (6, 18), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+        tiles.append(tile)
+    top = np.hstack([tiles[0], tiles[1]])
+    bot = np.hstack([tiles[2], tiles[3]])
+    frame = np.vstack([top, bot])
+    g = np.asarray(opening, np.float64).ravel()[:2]
+    txt = f'seed {seed}  step {t}  grippers {g[0]:.2f}/{g[1]:.2f}  {status}'
+    cv2.rectangle(frame, (0, 512 - 24), (512, 512), (0, 0, 0), -1)
+    cv2.putText(frame, txt, (6, 512 - 7), cv2.FONT_HERSHEY_SIMPLEX, 0.44, (255, 255, 255), 1, cv2.LINE_AA)
+    return frame
+
+
 def _step_metrics(info: dict, family: str):
     try:
         from roboeval.challenge import results as res, scoring
@@ -71,6 +96,11 @@ def main():
     ap.add_argument('--recovery-noise-temperature', type=float, default=None,
                     help='flow noise temperature for the recovery server (default: its own default 1.0)')
     ap.add_argument('--max-steps', type=int, default=0)
+    ap.add_argument('--record-video', type=Path, default=None,
+                    help='write an annotated 2x2 camera-view mp4 of the episode (use {seed} in the name '
+                         'with multiple seeds; headless-friendly)')
+    ap.add_argument('--record-fps', type=float, default=20.0,
+                    help='fps of the recorded mp4 (one frame per env step)')
     ap.add_argument('--out', type=Path, default=None,
                     help='output directory for summary.json (default: runs/<family>/eval/gui_...)')
     ap.add_argument('--tag', default=None, help='optional output tag when --out is omitted')
@@ -125,6 +155,15 @@ def main():
     records = []
     for i, seed in enumerate(seeds):
         obs, info = env.reset(seed=seed)
+        vw = None
+        if args.record_video is not None:
+            import cv2
+            vpath = Path(str(args.record_video).replace('{seed}', str(seed)))
+            if len(seeds) > 1 and '{seed}' not in str(args.record_video):
+                vpath = vpath.with_name(f'{vpath.stem}_seed{seed}{vpath.suffix}')
+            vpath.parent.mkdir(parents=True, exist_ok=True)
+            vw = cv2.VideoWriter(str(vpath), cv2.VideoWriter_fourcc(*'mp4v'), float(args.record_fps), (512, 512))
+            vw.write(_compose_demo_frame(obs, seed, 0, obs['proprioception_grippers']))
         if not args.no_gui:
             env.render()
             try:
@@ -203,6 +242,8 @@ def main():
             action = np.clip(action, env.action_space.low, env.action_space.high)
             obs, _, terminated, truncated, info_final = env.step(action)
             t += 1
+            if vw is not None:
+                vw.write(_compose_demo_frame(obs, seed, t, obs['proprioception_grippers']))
             if neutral_mode and args.recovery_server:
                 rec_t += 1
             if detector is not None and not neutral_mode:
@@ -229,6 +270,12 @@ def main():
                 termination = 'unhealthy'
                 break
         success = termination == 'success' or bool(env.success)
+        if vw is not None:
+            status = 'SUCCESS' if success else termination.upper()
+            ff = _compose_demo_frame(obs, seed, t, obs['proprioception_grippers'], status)
+            for _ in range(int(max(args.record_fps, 1) * 1.0)):
+                vw.write(ff)
+            vw.release()
         n_success += int(success)
         tp, score, components = _step_metrics(info_final, family)
         rec = {
@@ -264,6 +311,7 @@ def main():
             'seed_noise': bool(args.seed_noise),
             'rerank_samples': int(args.rerank_samples),
             'rerank_score': str(args.rerank_score),
+            'record_video': str(args.record_video) if args.record_video is not None else None,
             'stall_recovery': bool(args.stall_recovery),
             'recovery_server': args.recovery_server,
             'recovery_noise_temperature': args.recovery_noise_temperature,
