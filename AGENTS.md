@@ -19,9 +19,41 @@
   below over rediscovering the pipeline.
 - Report the result/plan directly; keep intermediate tool output minimal.
 
-## LIVE STATUS / NEXT STEPS (2026-12-23 ~01:00 EST)
+## LIVE STATUS / NEXT STEPS (2026-12-24 ~01:40 EST)
 
 **No jobs running; GPUs/port 8765 free; all trainers/servers/collectors stopped.**
+**Goal clarified by user: near-perfect LiftPot success (order ~99%, matching scripted
+controller), not merely 0.95.**
+**v7 160k failure autopsy DONE** (`/tmp/opencode/liftpot_autopsy.py`, server pinned
+`--checkpoint runs/liftpot_rl_v7_fixed/policies/step_160000`, outputs
+`/tmp/opencode/autopsy*/`, compact results
+`runs/liftpot_rl_v7_fixed/autopsy_160k_results.json`). 12 eval failures replayed with
+deterministic seed-noise (`variant 0`): **2/12 (seeds 2000239, 2000242) actually
+SUCCEEDED on replay** (GPU jitter: 99/147 steps) — 140-seed eval has ~±2-seed jitter.
+The 10 reproduced failures are **all grasp failures + no learned recovery**:
+- ~6/10 one hand closes empty (opening 0.0–0.2 vs 0.2–0.3 holding), other hand holds,
+  policy lifts anyway → pot tilts 40–95°; at t≈95–115 it opens/releases and never
+  re-grasps; stuck at tp 0.5, budget.
+- ~3/10 fail both grasps (tp 0 / 0.25 / 0.5 late at t=131), one retry around t=61 then
+  abort; 1/10 (2000108) both closed empty, tp 0.5, never lifts.
+**Key finding: alternative flow-noise seeds rescue most failures**: rerunning the 12
+failed seeds with 4 different noise seeds (`noise_seed = seed*1000003 + call_idx +
+variant*1000000007`) gives **7/12, 9/12, 8/12, 8/12 successes** (32/48 = 67%);
+per-seed: 2000112, 2000200, 2000227 = 4/4 rescued; 2000032, 2000107 = 3/4; 2000013,
+2000214, 2000256 = 2/4; 2000108, 2000229 = 1/4. Implies failure is sampling-sensitive
+fragile grasp + no recovery; random-noise average success ≈0.95, fixed-seed 0.914 was
+a bit unlucky. `pred_success` saturates 1.0 (useless); `pred_completion` ~0.5–0.6 on
+failures vs ~0.8 on successes (weak but usable).
+**Next (planned, not started):** (1) build DAgger recovery flywheel — replay policy
+rollouts, detect missed grasp/stall (empty gripper opening while lift starts / stall
+detector), hand over to scripted LiftPot controller (has per-hand regrasp logic,
+or `sim/scripted.Retry`) from the LIVE state, keep only successful recoveries,
+label with outcome-based advantage (NOT fixed +1 force-active as in harmful v5b
+inject), finetune from v7 160k at low LR with clean scripted + rollout successes +
+recovery store; iterate. (2) In parallel test inference robustness on v7 160k:
+noise_temperature 0.25/0.5/0.0, best-of-N/head-guided chunk sampling, resample-on-
+stall; evaluate on 140 seeds then fresh held-out seeds. (3) Validate >99% claim on
+fresh 300–500 seed held-out set (never tune on it).**
 **v5b data ablation DONE — inject-store data is the likely culprit (directional,
 not significant at 70 seeds); plain-only is neutral.** Both runs seeded from clean_v3
 `step_150000`, same v5b recipe (150k→160k, `NOISE=0 ROLLOUT_SUCCESS_ONLY=1
