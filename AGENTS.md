@@ -58,9 +58,18 @@ with failures included, (3) neutral branch + CFG trained properly (A<0 → neutr
 (4) recovery branches from own failures (not just synthetic inject), (5) sliding
 window of fresh scripted generations with replacement, (6) optional public LiftPot
 demos. Evaluate each on the 70-seed set, one change at a time.
-**ACTIVE: 70-seed confirm chunk_exec=8 vs 5 on clean_v3 `step_150000`** — driver
-`/tmp/opencode/confirm_inference_150k.sh` (log `/tmp/opencode/confirm_inference_150k.log`),
-outputs `runs/liftpot_inference_confirm_150k/<tag>_{std20,extra30,fresh20}` (~20 min).
+**ACTIVE: deterministic-noise 70-seed chunk_exec {5,8,30/full-chunk} sweep on clean_v3
+`step_150000`** — driver `/tmp/opencode/det_chunk_sweep_150k.sh` (log
+`/tmp/opencode/det_chunk_sweep_150k.log`), outputs `runs/liftpot_inference_det_150k/`
+(~30 min). Includes 1-ep reproducibility smoke. Deterministic flow noise added in
+commit `aec300a`: server `/act` accepts `noise_seed` (CPU torch.Generator noise passed
+explicitly), `eval_gui`/`collect_rollouts` have `--seed-noise` (`(episode seed,
+policy call index)`), 29 tests pass.
+**chunk_exec=8 did NOT confirm** on unseeded 70-seed eval (`runs/liftpot_inference_confirm_150k`):
+**chunk8 59/70=0.843 tp 0.918 score 0.864** vs **chunk5 63/70=0.900 tp 0.932 score 0.909**
+(paired 7W/11L p=0.48); chunk5 std20 scored 1.000 this run vs 0.800 old and 0.950 screen —
+**unseeded flow noise causes huge eval variance; 20-seed screens are unreliable until
+`--seed-noise` is used.** chunk_exec=8 screen 1.000 was luck.
 **Inference 20-seed screen on clean_v3 `step_150000` DONE** (driver
 `/tmp/opencode/inference_sweep_150k.sh`, results `runs/liftpot_inference_sweep_150k/`,
 seeds 2000000-2019; note eval flow noise is unseeded so run-to-run variance is large:
