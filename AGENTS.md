@@ -48,6 +48,16 @@ branch with neutral/outcome-based advantage or drop inject from the flywheel;
 (b) test low inject weight (e.g. 0.25x, needs per-store scripted weight arg);
 (c) BC-only sanity on new data; (d) return to plain fresh rounds at low weight /
 more diverse data. Best checkpoints still clean_v3 `step_150000`/`step_160000`.
+**Roadmap decision (user, 2026-12-23):** stay on LiftPot-only to debug the training
+recipe until we reach the architecture's ceiling; then move to one checkpoint per
+task, then one combined checkpoint for all tasks. Ilia comparisons at this stage are
+recipe guidance only (his π0.5/8×B300/multi-task scale is out of scope): relevant
+LiftPot-portable levers are (1) inference-time tuning (chunk/replan, noise/steps,
+CFG, Q-head best-of-N), (2) value/success/stage/togo head training + value baseline
+with failures included, (3) neutral branch + CFG trained properly (A<0 → neutral),
+(4) recovery branches from own failures (not just synthetic inject), (5) sliding
+window of fresh scripted generations with replacement, (6) optional public LiftPot
+demos. Evaluate each on the 70-seed set, one change at a time.
 **RL v5b DONE — no gain; fresh plain+inject data as currently weighted did not beat
 clean_v3.** `runs/liftpot_rl_v5b_scripted` 150k→160k (2,462 s, 35 rounds /
 211/280=75.4% rollout success, decay fixed x1.00 for all 4 scripted stores /
