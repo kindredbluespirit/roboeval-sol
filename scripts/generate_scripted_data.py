@@ -85,6 +85,8 @@ def main() -> int:
     p.add_argument("--episodes", type=int, default=4,
                    help="plain: episodes attempted; inject: episodes stored (target)")
     p.add_argument("--seed0", type=int, default=0)
+    p.add_argument("--seeds", type=int, nargs="*", default=None,
+                   help="explicit env seeds (plain mode; overrides --seed0/--episodes)")
     p.add_argument("--tag", default="", help="store suffix: <policy>_<tag>")
     p.add_argument("--inject", action="store_true",
                    help="generate injected-error + scripted Retry recovery episodes")
@@ -152,7 +154,7 @@ def main() -> int:
             a.max_attempts if a.max_attempts > 0 else max(4 * a.episodes, a.episodes + 10)
         )
         if not a.inject:
-            seeds = [next(seed_gen) for _ in range(a.episodes)]
+            seeds = list(a.seeds) if a.seeds else [next(seed_gen) for _ in range(a.episodes)]
         else:
             from roboeval_sol.sim import inject
             from roboeval_sol.sim.recovery import RETRY_LEFT
