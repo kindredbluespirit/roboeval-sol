@@ -90,6 +90,14 @@ def main():
     ap.add_argument('--stall-recovery', action='store_true',
                     help='detect a missed grasp/hover stall from observation and switch to the '
                          'neutral (unconditional) branch for the rest of the episode')
+    ap.add_argument('--stall-handover-latest', type=int, default=0,
+                    help='with --stall-recovery: also hand over if still not successful after this many steps (0=off)')
+    ap.add_argument('--recovery-chunk-exec', type=int, default=0,
+                    help='with --stall-recovery --recovery-server: execute this many actions per action chunk '
+                         'from the recovery policy (0 = same as --chunk-exec)')
+    ap.add_argument('--stall-no-close-latest', type=int, default=0,
+                    help='with --stall-recovery: if the policy has not commanded a gripper close at all by this '
+                         'step, hand over (0=off; successful v7 episodes always close by step 48)')
     ap.add_argument('--recovery-server', default=None,
                     help='with --stall-recovery: URL of a separate recovery-specialist policy server '
                          'to hand the rest of the episode to (instead of the neutral branch)')
@@ -182,6 +190,7 @@ def main():
         neutral_mode = False
         stall_t = None
         rec_t = 0
+        ever_closed = False
         next_tick = time.perf_counter()
         while t < max_steps:
             if not pending:
@@ -236,10 +245,15 @@ def main():
                     call_idx += 1
                 resp = act(payload, req_url)
                 chunk = np.asarray(resp['actions_env'], np.float32)
-                n_exec = args.chunk_exec if args.chunk_exec > 0 else len(chunk)
+                ce = args.chunk_exec
+                if neutral_mode and args.recovery_server and args.recovery_chunk_exec > 0:
+                    ce = args.recovery_chunk_exec
+                n_exec = ce if ce > 0 else len(chunk)
                 pending = [chunk[k] for k in range(min(n_exec, len(chunk)))]
             action = np.asarray(pending.pop(0), np.float32).copy()
             action = np.clip(action, env.action_space.low, env.action_space.high)
+            if action[12] > 0.5 or action[13] > 0.5:
+                ever_closed = True
             obs, _, terminated, truncated, info_final = env.step(action)
             t += 1
             if vw is not None:
@@ -254,6 +268,18 @@ def main():
                     stall_t = t
                     rec_t = 0
                     pending = []  # drop remaining active-branch chunk actions
+                elif (args.stall_handover_latest > 0 and t >= args.stall_handover_latest
+                      and not env.success and not neutral_mode):
+                    neutral_mode = True
+                    stall_t = t
+                    rec_t = 0
+                    pending = []
+            if (detector is not None and not neutral_mode and args.stall_no_close_latest > 0
+                    and not ever_closed and t >= args.stall_no_close_latest and not env.success):
+                neutral_mode = True
+                stall_t = t
+                rec_t = 0
+                pending = []
             if not args.no_gui:
                 env.render()
             next_tick += 1.0 / spec.CONTROL_FREQUENCY
@@ -313,6 +339,9 @@ def main():
             'rerank_score': str(args.rerank_score),
             'record_video': str(args.record_video) if args.record_video is not None else None,
             'stall_recovery': bool(args.stall_recovery),
+            'stall_handover_latest': int(args.stall_handover_latest),
+            'recovery_chunk_exec': int(args.recovery_chunk_exec),
+            'stall_no_close_latest': int(args.stall_no_close_latest),
             'recovery_server': args.recovery_server,
             'recovery_noise_temperature': args.recovery_noise_temperature,
         },
