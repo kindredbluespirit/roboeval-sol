@@ -58,6 +58,12 @@ with failures included, (3) neutral branch + CFG trained properly (A<0 → neutr
 (4) recovery branches from own failures (not just synthetic inject), (5) sliding
 window of fresh scripted generations with replacement, (6) optional public LiftPot
 demos. Evaluate each on the 70-seed set, one change at a time.
+**ACTIVE: inference sweep on clean_v3 `step_150000`** — driver `/tmp/opencode/inference_sweep_150k.sh`
+(log `/tmp/opencode/inference_sweep_150k.log`), 20-seed screen (seeds 2000000-2019) of
+chunk_exec {4,5,6,8}, CFG {2,5,9}, hide front+external, num_steps {5,20}, noise_temperature
+{0.1,0.3}; outputs under `runs/liftpot_inference_sweep_150k/<tag>/`. New server/eval flags
+(num_steps, noise_temperature, hide-cameras) added in commit `516bde8` (+test, 29 tests pass).
+Promising configs get a 70-seed confirmation afterwards.
 **RL v5b DONE — no gain; fresh plain+inject data as currently weighted did not beat
 clean_v3.** `runs/liftpot_rl_v5b_scripted` 150k→160k (2,462 s, 35 rounds /
 211/280=75.4% rollout success, decay fixed x1.00 for all 4 scripted stores /
