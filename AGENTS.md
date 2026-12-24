@@ -21,24 +21,33 @@
 
 ## LIVE STATUS / NEXT STEPS (2026-12-23 ~01:00 EST)
 
-**ACTIVE: v5b data ablation (sequential, ~2 h)** — driver `/tmp/opencode/run_v5b_ablation.sh`
-(log `/tmp/opencode/v5b_ablation.log`), launched ~18:55 EST. Two RL runs seeded from
-clean_v3 `step_150000`, same v5b recipe (150k→160k, `NOISE=0 ROLLOUT_SUCCESS_ONLY=1
+**No jobs running; GPUs/port 8765 free; all trainers/servers/collectors stopped.**
+**v5b data ablation DONE — inject-store data is the likely culprit (directional,
+not significant at 70 seeds); plain-only is neutral.** Both runs seeded from clean_v3
+`step_150000`, same v5b recipe (150k→160k, `NOISE=0 ROLLOUT_SUCCESS_ONLY=1
 SCRIPTED_FORCE_ACTIVE=1 COLLECT_CHUNK_EXEC=0 ROLLOUT_WEIGHT=3 LR=2.5e-6 BATCH_SIZE=4
-SCRIPTED_DECAY=1.0 SCRIPTED_ROUND_EVERY=0`, 60 rounds), differing only in scripted
-store set (symlinked dirs under `data/stores/ablations/`):
-1. `runs/liftpot_abl_v5b_plain`: base (`liftpot` + `liftpot_seeds1000_clean`) +
-   `liftpot_g0001_plain` (166,985f), then 70-seed eval tags `abl_plain_160000_*`.
-2. `runs/liftpot_abl_v5b_inject`: base + `liftpot_g0001_inject` (160,496f), then
-   70-seed eval tags `abl_inject_160000_*`.
-Driver runs `run.sh up` → waits trainer exit → `down` → `serve` → `gui --no-gui`
-std20/extra30/fresh20 → `down`, then writes `runs/v5b_ablation_results.json` with
-paired McNemar vs clean_v3 160k/150k and v5b. Stop with `scripts/run.sh down
---task LiftPot --run <run>` for whichever run is active if aborting.
-INTERIM: plain-only **61/70 = 0.871, tp 0.914, score 0.883** (std20 16/20,
-extra30 26/30, fresh20 19/20) — ties base control v3_160k 62/70 (McNemar 6/7,
-p=1.0), directionally above v5b 56/70 (13/8, p=0.38); plain data is neutral.
-Inject-only training was at step 153,650 (~19:43 EST), eval next.
+SCRIPTED_DECAY=1.0 SCRIPTED_ROUND_EVERY=0`, 60 rounds), driven by
+`/tmp/opencode/run_v5b_ablation.sh` (log `/tmp/opencode/v5b_ablation.log`), store
+sets symlinked under `data/stores/ablations/`; results in
+`runs/v5b_ablation_results.json`:
+| condition | 70-seed success | tp | score | vs v3_160k |
+|---|---|---|---|---|
+| plain-only (`runs/liftpot_abl_v5b_plain`, 166,985f) | 61/70 = 0.871 | 0.914 | 0.883 | 6W/7L p=1.00 |
+| inject-only (`runs/liftpot_abl_v5b_inject`, 160,496f) | 57/70 = 0.814 | 0.871 | 0.830 | 5W/10L p=0.30 |
+| v5b plain+inject (`runs/liftpot_rl_v5b_scripted`) | 56/70 = 0.800 | 0.836 | 0.809 | 4W/10L p=0.18 |
+| base control clean_v3 160k | 62/70 = 0.886 | 0.925 | 0.897 | — |
+| clean_v3 150k | 62/70 = 0.886 | 0.939 | 0.900 | — |
+Plain-only subsets: std20 16/20, extra30 26/30, fresh20 19/20. Inject-only subsets:
+std20 15/20, extra30 24/30, fresh20 18/20. Inject-only vs v5b: 12W/11L p=1.00.
+Takeaway: both conditions containing inject fall to tp 0.83-0.87 (base/plain tp
+0.91-0.93), despite the inject store being smaller (9.1k vs 15.6k frames) — points
+to the fixed-advantage +1 / force-active recovery labels/action trajectories
+rather than pure dilution. Evidence is directional only (p~0.3 at n=70).
+Next options: (a) don't use inject recovery frames as labelled — label recovery
+branch with neutral/outcome-based advantage or drop inject from the flywheel;
+(b) test low inject weight (e.g. 0.25x, needs per-store scripted weight arg);
+(c) BC-only sanity on new data; (d) return to plain fresh rounds at low weight /
+more diverse data. Best checkpoints still clean_v3 `step_150000`/`step_160000`.
 **RL v5b DONE — no gain; fresh plain+inject data as currently weighted did not beat
 clean_v3.** `runs/liftpot_rl_v5b_scripted` 150k→160k (2,462 s, 35 rounds /
 211/280=75.4% rollout success, decay fixed x1.00 for all 4 scripted stores /
