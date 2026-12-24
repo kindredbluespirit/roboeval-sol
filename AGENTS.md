@@ -19,12 +19,39 @@
   below over rediscovering the pipeline.
 - Report the result/plan directly; keep intermediate tool output minimal.
 
-## LIVE STATUS / NEXT STEPS (2026-12-24 ~07:00 EST)
+## LIVE STATUS / NEXT STEPS (2026-12-24 ~09:10 EST)
 
-**RUNNING: targeted edge-scripted generation** (`/tmp/opencode/gen_edge2.sh`,
-log `/tmp/opencode/gen_edge2.log`): 1000 scripted LiftPot demos from seeds with
-extreme pot lateral offset |y|>=0.11 (from `edge_seeds_1000.json`, seeds 40000-52000)
-into `data/stores/tasks/liftpot_edge/liftpot_edge2_s0..s7` (8 shards, ~19 min, CPU only).
+**HONEST VALIDATION OF BEST POLICY: v7 160k + `noise_temperature=0.35` + chunk_exec=5.**
+New untouched seeds 2000500-2000699 (200): **T=0.35 195/200 = 0.975** (5 fails, all edge
+grasp: 2000564,663,680,681,684); T=0.45 192/200=0.960. Fresh 200 (2000300-499) 191/200=.955;
+dev 140 139/140=.993 (lucky tail). Combined 540 seeds: 525/540 = 97.2% true success.
+All failures remain extreme lateral pot offset |y|>=0.13 (interior |y|<0.13 = 100%).
+**GPU/CPU state:** GPU1 free; GPU0 has policy server running v7 160k :8765
+(`/tmp/opencode/v7_srv2.pid`, updated serve_policy with --num-samples). No training running.
+**Inference tricks tried (v7 160k, no retraining):**
+- **MC action averaging** (`serve_policy` `num_samples` K, `eval_gui --num-samples`):
+  K=4 T=1.0 on edge49 = 41/49 (same 8 fails as T=0.45: 229,317,386,394,397,420,456,482;
+  vs T=0.35 39/49) — only +2 edge seeds; K=4 very slow (4x model calls, server lock),
+  K=4 T=0.6 / K=2 T=0.5 tests aborted for speed. Not a big enough win.
+- chunk_exec=8 on 68-seed hard+random set looked 64/68 vs 58/68 (fixed 7 hard edge fails)
+  BUT full 340-seed eval: **ce8 323/340=0.95 (worse); ce8 breaks 8 interior seeds**
+  (|y|<0.13 ce8 283/291 vs ce5 291/291). ce15/30 no better. Keep chunk_exec=5.
+- edge49 grid: T0.35 39/49, T0.25 39/49, T0.45 **41/49**, T0.55 37/49; ce8/ce15 ~36-39/49.
+**Training fixes tried and FAILED to beat v7 160k:**
+- Edge2 BC from v7 160k on clean_base + edge_existing + new 1000 edge2 demos (43% edge
+  frames), 5e-6 LR: 165k 25/32 hard+random (vs 22 base), 168k 19/32 -> drifts.
+- `--train-horizon 5` from v7 160k on mixed data: 22/32 (fixed 229/456/499 but broke 4 random).
+- Edge-only specialist from v7 160k, 5k steps LR 1e-5 (full chunk and h=5 versions):
+  edge49 24/49 (T1) and **32/49 (T0.35, vs base 39/49)** — BC continuation from v7 destroys
+  edge behavior; interior std20 dropped too (14/20). Do NOT BC-finetune v7 on narrow data.
+  All continuation recipes (RL v8/v9, BC edge/edge2/h5/edge-only) degrade v7 160k.
+  v7 160k is a sharp local optimum — need fundamentally different lever, not more
+  fine-tuning of it on subsets.
+**Data assets:** new edge2 scripted demos 1000 eps/77,499f in
+`data/stores/tasks/liftpot_edge/liftpot_edge2_s0..s7` (edge seeds |y|>=0.11, seeds
+40000-52000); existing edge subset 506 eps/39,560f `data/stores/tasks/liftpot_edge_existing`;
+official clean_base 151,349f. Store mix dirs: v8_recovery_base, v10_edge_base,
+v11_edge2_base, v12_edge_only.
 **KEY FAILURE ANALYSIS (v7 160k, T=0.35): ALL remaining failures are at extreme
 lateral pot offset |y|>=0.13.** On dev 140 + fresh 200 (T=0.35): |y|<0.13 = 291/291
 (100% success), |y| 0.13-0.15 = 39/49 (79.6%); every failure has |y|>=0.132
