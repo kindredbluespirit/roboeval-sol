@@ -59,9 +59,8 @@ with failures included, (3) neutral branch + CFG trained properly (A<0 → neutr
 window of fresh scripted generations with replacement, (6) optional public LiftPot
 demos. Evaluate each on the 70-seed set, one change at a time.
 **ACTIVE: 70-seed confirm chunk_exec=8 vs 5 on clean_v3 `step_150000`** — driver
-`/tmp/opencode/confirm_inference_150k.sh` (log `/tmp/opencode/inference_sweep_150k.log`
-overwritten? no: confirm log `/tmp/opencode/confirm_inference_150k.log`), outputs
-`runs/liftpot_inference_confirm_150k/<tag>_{std20,extra30,fresh20}` (~20 min).
+`/tmp/opencode/confirm_inference_150k.sh` (log `/tmp/opencode/confirm_inference_150k.log`),
+outputs `runs/liftpot_inference_confirm_150k/<tag>_{std20,extra30,fresh20}` (~20 min).
 **Inference 20-seed screen on clean_v3 `step_150000` DONE** (driver
 `/tmp/opencode/inference_sweep_150k.sh`, results `runs/liftpot_inference_sweep_150k/`,
 seeds 2000000-2019; note eval flow noise is unseeded so run-to-run variance is large:
