@@ -170,10 +170,15 @@ Single-task BC -> gate -> RL flow:
   -> defaults RUN=runs/liftpot, STORES=data/stores/tasks/liftpot,
      FAMILIES=LiftPot, POLICIES=liftpot (task-isolated stores/data)
 
-Eval a checkpoint while the server is running:
-  scripts/run.sh eval --task LiftPot [TAG]
-  scripts/run.sh gui --task LiftPot --run runs/liftpot_bc_2k_e2 20
-  -> MuJoCo GUI eval on DISPLAY=$EVAL_GUI_DISPLAY; writes $RUN/eval/gui_<N>eps_<seed0>-<last>/summary.json
+Eval a checkpoint while the server is running (auto-starts the server from $RUN/LATEST if needed):
+  scripts/run.sh eval --task LiftPot [TAG]                 # headless rollout-store eval
+  scripts/run.sh show --task LiftPot --run runs/liftpot_bc_2k_e2 20
+  scripts/run.sh show --task LiftPot --run runs/liftpot_rl_v7_fixed 2 --seeds 2000456 2000317 \
+      --noise-temperature 0.35 --seed-noise --headless false
+  -> `show` (alias `gui`) evaluates with eval_gui.py, prints success/tp/score + failing seeds
+     and writes $RUN/eval/<tag>/summary.json; --headless false (default) opens the MuJoCo GUI
+     on DISPLAY=$EVAL_GUI_DISPLAY (hardware GL on the display GPU), --headless true runs
+     headless with MUJOCO_GL=egl; --no-gui is accepted as a shorthand for --headless true.
 
 Commands:
   generate [--force] [args]   generate scripted stores into \$STORES (default $STORES)
@@ -192,10 +197,13 @@ Commands:
                               server, collector loop (REQUIRE_BC_GATE=0 to bypass)
   eval [TAG] [extra collect args]
                               held-out policy eval on the current server (success/tp/score per family)
-  gui [N] [--seed0 S] [--tag TAG] [--no-gui] [extra eval_gui args]
-                              MuJoCo GUI policy eval on the current server for N episodes
-                              (default N=$EVAL_GUI_EPISODES, seeds from EVAL_SEED_BASE=$EVAL_SEED_BASE,
-                              display from EVAL_GUI_DISPLAY=$EVAL_GUI_DISPLAY; --no-gui runs headless)
+  show|gui [N] [--seed0 S] [--seeds S ...] [--headless true|false] [--tag TAG]
+           [--noise-temperature T] [--seed-noise] [--record-video PATH] [extra eval_gui args]
+                              evaluate policy on the current server (auto-start server if none is
+                              healthy) and print success/tp/score + failing seeds; default N=$EVAL_GUI_EPISODES,
+                              seeds from EVAL_SEED_BASE=$EVAL_SEED_BASE; --headless false (default,
+                              or HEADLESS=0) opens the MuJoCo GUI on DISPLAY=$EVAL_GUI_DISPLAY,
+                              --headless true (HEADLESS=1) runs headless with MUJOCO_GL=egl
   status                      show pids, latest checkpoint, server health, rollout count
   logs                        tail all logs
   down                        stop trainer, server, collector loop and sync daemons
@@ -217,6 +225,7 @@ Environment overrides (defaults):
   EVAL_EPISODES=10 EVAL_SEED_BASE=2000000 CAMERAS="$CAMERAS"
   ROLLOUT_SUCCESS_ONLY=0 SCRIPTED_FORCE_ACTIVE=1 SCRIPTED_DECAY=1.0 SCRIPTED_DECAY_STEPS=1000
   EVAL_GUI_EPISODES=$EVAL_GUI_EPISODES EVAL_GUI_DISPLAY=$EVAL_GUI_DISPLAY EVAL_GUI_OUT=""
+  HEADLESS=0 (show/gui: 0 = MuJoCo GUI, 1 = headless)
   TASK="" (e.g. TASK=LiftPot for a one-task run; see --task)
   FAMILIES="$FAMILIES"
   POLICIES="$POLICIES"
@@ -617,44 +626,129 @@ PY
   fi
 }
 
+_norm_bool() {
+  local v
+  v="$(echo "${1:-}" | tr '[:upper:]' '[:lower:]')"
+  case "$v" in
+    1|true|yes|on|y) echo 1 ;;
+    0|false|no|off|n) echo 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 do_gui() {
-  local -a args=("$@")
+  local -a raw=("$@")
   local episodes="$EVAL_GUI_EPISODES"
-  if [[ ${#args[@]} -gt 0 && "${args[0]}" =~ ^[0-9]+$ ]]; then
-    episodes="${args[0]}"; args=("${args[@]:1}")
-  fi
   local seed0="$EVAL_SEED_BASE"
-  local i
-  for ((i = 0; i < ${#args[@]}; i++)); do
-    if [[ "${args[$i]}" == "--seed0" && $((i + 1)) -lt ${#args[@]} ]]; then
-      seed0="${args[$((i + 1))]}"
-    elif [[ "${args[$i]}" == --seed0=* ]]; then
-      seed0="${args[$i]#*=}"
-    fi
+  local headless="${HEADLESS:-0}"
+  headless="$(_norm_bool "$headless" || echo 0)"
+  local tag=""
+  local out_override=""
+  local have_seeds=0
+  local -a seedvals=()
+  local -a pass=()
+  if [[ ${#raw[@]} -gt 0 && "${raw[0]}" =~ ^[0-9]+$ ]]; then
+    episodes="${raw[0]}"; raw=("${raw[@]:1}")
+  fi
+  local i=0 a a2 b
+  while [[ $i -lt ${#raw[@]} ]]; do
+    a="${raw[$i]}"
+    case "$a" in
+      --headless)
+        if [[ $((i + 1)) -lt ${#raw[@]} && ! "${raw[$((i + 1))]}" =~ ^- ]]; then
+          b="$(_norm_bool "${raw[$((i + 1))]}")" || { echo "invalid --headless value '${raw[$((i + 1))]}' (use true/false)" >&2; return 2; }
+          headless="$b"; i=$((i + 2))
+        else
+          headless=1; i=$((i + 1))
+        fi ;;
+      --headless=*)
+        b="$(_norm_bool "${a#*=}")" || { echo "invalid --headless value '${a#*=}' (use true/false)" >&2; return 2; }
+        headless="$b"; i=$((i + 1)) ;;
+      --no-gui) headless=1; i=$((i + 1)) ;;
+      --gui) headless=0; i=$((i + 1)) ;;
+      --seed0) seed0="${raw[$((i + 1))]}"; i=$((i + 2)) ;;
+      --seed0=*) seed0="${a#*=}"; i=$((i + 1)) ;;
+      --tag) tag="${raw[$((i + 1))]}"; i=$((i + 2)) ;;
+      --tag=*) tag="${a#*=}"; i=$((i + 1)) ;;
+      --seeds)
+        have_seeds=1; pass+=("--seeds"); i=$((i + 1))
+        while [[ $i -lt ${#raw[@]} && ! "${raw[$i]}" =~ ^- ]]; do
+          seedvals+=("${raw[$i]}"); pass+=("${raw[$i]}"); i=$((i + 1))
+        done ;;
+      --out) out_override="${raw[$((i + 1))]}"; i=$((i + 2)) ;;
+      --out=*) out_override="${a#*=}"; i=$((i + 1)) ;;
+      *) pass+=("$a"); i=$((i + 1)) ;;
+    esac
   done
-  local tag="gui_${episodes}eps_${seed0}-$((seed0 + episodes - 1))"
-  for ((i = 0; i < ${#args[@]}; i++)); do
-    if [[ "${args[$i]}" == "--tag" && $((i + 1)) -lt ${#args[@]} ]]; then
-      tag="${args[$((i + 1))]}"
-    elif [[ "${args[$i]}" == --tag=* ]]; then
-      tag="${args[$i]#*=}"
+  if [[ -z "$tag" ]]; then
+    if [[ $have_seeds -eq 1 && ${#seedvals[@]} -gt 0 ]]; then
+      tag="show_${#seedvals[@]}eps_${seedvals[0]}-${seedvals[${#seedvals[@]}-1]}"
+    else
+      tag="gui_${episodes}eps_${seed0}-$((seed0 + episodes - 1))"
     fi
-  done
-  local out="${EVAL_GUI_OUT:-$RUN/eval/$tag}"
-  # Reload LATEST so /health reports the checkpoint actually evaluated.
+  fi
+  local out="${out_override:-${EVAL_GUI_OUT:-$RUN/eval/$tag}}"
+  # Make sure a policy server is healthy; start one from $RUN/LATEST if none is up.
+  if ! SERVER_URL="$SERVER_URL" "$TRAIN_PY" -c \
+    "import os,urllib.request; urllib.request.urlopen(os.environ['SERVER_URL']+'/health', timeout=2)" \
+    >/dev/null 2>&1; then
+    if is_running server; then
+      wait_health 60 || return 1
+    else
+      echo "no policy server at $SERVER_URL; starting one from $RUN/LATEST ..."
+      do_serve || return 1
+    fi
+  fi
+  # Reload LATEST so /health reports the checkpoint actually evaluated (no-op if server was pinned).
   SERVER_URL="$SERVER_URL" "$TRAIN_PY" -c \
     "import os,urllib.request; req=urllib.request.Request(os.environ['SERVER_URL']+'/reload', data=b'{}', headers={'Content-Type':'application/json'}, method='POST'); urllib.request.urlopen(req, timeout=30).read()" \
     >/dev/null 2>&1 || true
   mkdir -p "$out"
-  echo "GUI eval: $episodes episode(s), seeds $seed0..$((seed0 + episodes - 1)) -> $out (display $EVAL_GUI_DISPLAY)"
+  local ckpt=""
+  ckpt="$(SERVER_URL="$SERVER_URL" "$TRAIN_PY" -c \
+    "import os,json,urllib.request; print(json.loads(urllib.request.urlopen(os.environ['SERVER_URL']+'/health', timeout=5).read()).get('checkpoint','?'))" \
+    2>/dev/null || echo '?')"
   local -a cfg=()
   if [[ "$USE_CFG" == "1" ]]; then cfg+=(--use-cfg); fi
   if [[ -n "$CFG_WEIGHT" ]]; then cfg+=(--cfg-weight "$CFG_WEIGHT"); fi
-  env -u MUJOCO_GL DISPLAY="$EVAL_GUI_DISPLAY" PYTHONPATH="$ROOT/src" \
-    "$SIM_PY" "$ROOT/scripts/eval_gui.py" \
-    --server "$SERVER_URL" --out "$out" --family "${FAMILY_ARR[0]}" \
-    --episodes "$episodes" --seed0 "$seed0" --resolution "$RESOLUTION" \
-    --chunk-exec "$CHUNK_EXEC" "${cfg[@]}" "${args[@]}"
+  local -a out_args=(--out "$out")
+  local -a common=(
+    "$ROOT/scripts/eval_gui.py"
+    --server "$SERVER_URL" "${out_args[@]}" --family "${FAMILY_ARR[0]}"
+    --episodes "$episodes" --seed0 "$seed0" --resolution "$RESOLUTION"
+    --chunk-exec "$CHUNK_EXEC" "${cfg[@]}" "${pass[@]}"
+  )
+  local -a envcmd
+  local rc
+  if [[ "$headless" == "1" ]]; then
+    echo "Eval (headless, checkpoint $ckpt): $episodes episode(s), seed0=$seed0 -> $out"
+    envcmd=(env -u DISPLAY -u WAYLAND_DISPLAY -u MUJOCO_GL MUJOCO_GL=egl PYTHONPATH="$ROOT/src" "$SIM_PY")
+    envcmd+=("${common[@]}" --no-gui)
+  else
+    echo "Eval (GUI on $EVAL_GUI_DISPLAY, checkpoint $ckpt): $episodes episode(s), seed0=$seed0 -> $out"
+    envcmd=(env -u MUJOCO_GL -u WAYLAND_DISPLAY DISPLAY="$EVAL_GUI_DISPLAY" PYTHONPATH="$ROOT/src" "$SIM_PY")
+    envcmd+=("${common[@]}")
+  fi
+  "${envcmd[@]}"
+  rc=$?
+  if [[ -f "$out/summary.json" ]]; then
+    "$TRAIN_PY" - "$out/summary.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+eps = d.get("episodes", [])
+n = len(eps)
+succ = sum(bool(e.get("success")) for e in eps)
+tp = sum(float(e.get("tp", 0.0) or 0.0) for e in eps) / max(n, 1)
+score = sum(float(e.get("score", 0.0) or 0.0) for e in eps) / max(n, 1)
+print(f"show summary [{d.get('checkpoint', '?')}]: {succ}/{n} = {succ / max(n, 1):.3f} success, "
+      f"tp={tp:.3f}, score={score:.3f}")
+fails = [e.get("seed") for e in eps if not e.get("success")]
+if fails:
+    print("  fails:", " ".join(str(s) for s in fails))
+print(f"  {sys.argv[1]}")
+PY
+  fi
+  return "$rc"
 }
 
 do_scripted() {
@@ -813,7 +907,7 @@ case "$cmd" in
     collector_loop_body "$start" "$rounds" "$sleep_s" "${extra[@]}" ;;
   up) do_up "${ARGS[@]}" ;;
   eval) do_eval ;;
-  gui) do_gui "${ARGS[@]}" ;;
+  show|gui) do_gui "${ARGS[@]}" ;;
   status) do_status ;;
   logs) do_logs ;;
   down) do_down ;;
