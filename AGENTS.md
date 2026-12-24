@@ -19,9 +19,39 @@
   below over rediscovering the pipeline.
 - Report the result/plan directly; keep intermediate tool output minimal.
 
-## LIVE STATUS / NEXT STEPS (2026-12-24 ~01:40 EST)
+## LIVE STATUS / NEXT STEPS (2026-12-24 ~02:55 EST)
 
-**No jobs running; GPUs/port 8765 free; all trainers/servers/collectors stopped.**
+**RUNNING: RL v8 recovery continuation `runs/liftpot_rl_v8_recovery`** (v7 160k→165k,
+driver `/tmp/opencode/run_v8_recovery.sh`, log `/tmp/opencode/v8_recovery.log`):
+same v7 recipe (NOISE=0 ROLLOUT_SUCCESS_ONLY=1 SCRIPTED_FORCE_ACTIVE=1 ROLLOUT_WEIGHT=3
+LR=2.5e-6 BATCH_SIZE=4 ADV_SCORE_EXACT=1 SCRIPTED_DECAY=1.0) + **DAgger recovery store**
+`data/stores/ablations/v8_recovery_base` = clean_base (2 stores, 151,349f) + 6 recovery
+stores (`rec_w0..w5`, 78 episodes / 7,372 frames = 4.6%, from mining v7 rollout failures).
+Trainer pid in `runs/liftpot_rl_v8_recovery/trainer.pid`, server on GPU1 :8765, collector
+loop running; driver will `down`, serve step_165000, eval 140 seeds (4 subsets in parallel,
+`eval/v8_rec_165000/{std20,extra30,fresh20,confirm70}`), down, print `V8 165k 140-seed`.
+Do not start conflicting jobs on GPU0/1/:8765 until it finishes; check `/tmp/opencode/v8_recovery.log`.
+**DAgger recovery mining DONE:** scripts `scripts/generate_recovery_data.py` (live policy
+rollout → StallDetector `empty`/`motion` handover → scripted LiftPot `Retry`; dry-run on
+10 v7 failed eval seeds: 7/10 recovered; remaining 2 (2000107/2000108) hit 200-step budget
+in scripted retry). `scripts/recover_from_rollouts.py` mines existing rollout stores:
+replay stored actions exactly (state diff 0.0e+00) to the first stall trigger (all 100
+v7 failed rollout episodes have an `empty` event at t=44–81), scripted Retry from live
+state; **78 stored full-reward recoveries / 100 failed episodes** under
+`data/stores/recovery/liftpot_dagger_r1/w0..w5` (17 recovery failures hit budget, 5 not
+full reward). Replayed v7 failure states are training seeds 7000-57000 (no eval overlap).
+**Quick noise-temperature probe on the 12 v7 failed eval seeds** (server pinned v7 160k,
+`/tmp/opencode/liftpot_autopsy.py --noise-temperature`): T=0.0, 0.25, 0.5 all gave
+**8/12 success** on seeds that failed at T=1.0 default noise (but GPU jitter is large:
+same-seed replays of these failures already vary 2/12→10/12 success). Full 140-seed
+temperature sweep not run yet (killed to avoid server conflict; pilot on hard seeds only).
+**Earlier same day: v7 160k failure autopsy DONE** (`/tmp/opencode/liftpot_autopsy.py`,
+outputs `/tmp/opencode/autopsy*/`, `runs/liftpot_rl_v7_fixed/autopsy_160k_results.json`):
+2/12 failures actually succeed on replay (GPU jitter ~±2/140); 10 reproduced failures all
+**grasp misses + no learned recovery** (one/both grippers close empty 0.0-0.2, policy lifts
+with one hand / tilts pot 40-95° / releases, never re-grasps; stuck tp 0.5 to budget);
+alternate flow-noise seeds rescue 32/48 = 67% of failed seeds. Scripted LiftPot already has
+per-hand regrasp logic. Goal is near-perfect success (order ~99%).
 **Goal clarified by user: near-perfect LiftPot success (order ~99%, matching scripted
 controller), not merely 0.95.**
 **v7 160k failure autopsy DONE** (`/tmp/opencode/liftpot_autopsy.py`, server pinned
