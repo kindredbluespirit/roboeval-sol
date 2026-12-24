@@ -19,18 +19,39 @@
   below over rediscovering the pipeline.
 - Report the result/plan directly; keep intermediate tool output minimal.
 
-## LIVE STATUS / NEXT STEPS (2026-12-24 ~02:55 EST)
+## LIVE STATUS / NEXT STEPS (2026-12-24 ~06:05 EST)
 
-**RUNNING: RL v8 recovery continuation `runs/liftpot_rl_v8_recovery`** (v7 160k→165k,
-driver `/tmp/opencode/run_v8_recovery.sh`, log `/tmp/opencode/v8_recovery.log`):
-same v7 recipe (NOISE=0 ROLLOUT_SUCCESS_ONLY=1 SCRIPTED_FORCE_ACTIVE=1 ROLLOUT_WEIGHT=3
-LR=2.5e-6 BATCH_SIZE=4 ADV_SCORE_EXACT=1 SCRIPTED_DECAY=1.0) + **DAgger recovery store**
-`data/stores/ablations/v8_recovery_base` = clean_base (2 stores, 151,349f) + 6 recovery
-stores (`rec_w0..w5`, 78 episodes / 7,372 frames = 4.6%, from mining v7 rollout failures).
-Trainer pid in `runs/liftpot_rl_v8_recovery/trainer.pid`, server on GPU1 :8765, collector
-loop running; driver will `down`, serve step_165000, eval 140 seeds (4 subsets in parallel,
-`eval/v8_rec_165000/{std20,extra30,fresh20,confirm70}`), down, print `V8 165k 140-seed`.
-Do not start conflicting jobs on GPU0/1/:8765 until it finishes; check `/tmp/opencode/v8_recovery.log`.
+**BIG WIN: v7 160k with `noise_temperature=0.25` scores 136/140 = 0.9714 (tp 0.979)**
+on the full 140-seed deterministic protocol (vs 128/140 = 0.914 at default T=1.0; paired
++9 gains / -1 loss; only new loss seed 2000030). Fails now: [2000229, 2000030, 2000032,
+2000108]. Saved `runs/liftpot_rl_v7_fixed/eval/v7_fixed_160000_T0.25_det/`. T=0.0 gives
+132/140 = 0.943 (fails 2000013,2000108,2000111,2000218,2000229,2000242,2000253,2000266);
+saved `..._T0.0_det/`. T=0.15 and T=0.35 evals launched (dirs `/tmp/opencode/temp{0.15,0.35}_140`).
+**RUNNING: recovery-specialist BC continuation `runs/liftpot_recovery_bc2`** (GPU0,
+pid `runs/liftpot_recovery_bc2/trainer_cont.pid`, log `logs/train_cont.log`):
+v7 160k→188000 (resumed from step_168000; previous 160000→168000 took ~25 min, loss
+plateaued ~0.9-1.0), LR 5e-5 constant, batch4, trained ONLY on recovery trajectories:
+r1 (78 eps/7,372f) + r2 (v8/v9-mined 60 eps/5,655f) + synthetic inject (100 eps/9,147f)
+= 171 eps / 22,174 frames. Purpose: separate recovery policy switched in on stall
+(`eval_gui --stall-recovery --recovery-server URL`), avoiding interference with v7 active
+policy. 168000 model recovered only 1/8 stored handover states and 9/12 on a hybrid
+T0.25 failed-seed probe (stall never triggered on the 3 hard failures 2000229/2000032/
+2000108); needs more training/fewer epochs loss. Server pinned v7 160k running on GPU1
+:8765 (pid `/tmp/opencode/temp025_server.pid`) for temp evals — do not kill until sweep done.
+**v8 RL cont with recovery (ACTIVE labels) FAILED: 101/140=0.721; v9 with recovery as
+NEUTRAL branch (A=-1, 13% weight) FAILED: active 105/140, stall-neutral 108/140.**
+Cause: RL continuation itself degrades at 5k steps even WITHOUT recovery (v7 cont
+step_165000 = 116/140=0.829, saved baseline `/tmp/opencode/baseline_v7cont165k`), and
+adding recovery frames to shared weights hurts further (v9 -11 vs that baseline).
+Do not continue RL from 160k with this recipe. New code: train.py `--recovery-stores`
+(`--recovery-weight`, `--recovery-advantage`, default A=-1 neutral), run.sh
+`RECOVERY_STORES/RECOVERY_WEIGHT/RECOVERY_ADVANTAGE`, eval_gui `--stall-recovery`,
+`--recovery-server`, `--recovery-noise-temperature`, `--seeds`. Commits pushed
+`87c6f81`, `eval_gui` recovery-server edits.
+**RL v8 recovery continuation `runs/liftpot_rl_v8_recovery`** (v7 160k→165k) completed
+and was evaluated (101/140). Not running. Its rollouts (31 failed eps) were mined into
+`data/stores/recovery/liftpot_dagger_r2/v8_rec` (23 stored / 2187f); v9's rollouts mined
+into `.../v9_rec` (37 stored / 3468f).
 **DAgger recovery mining DONE:** scripts `scripts/generate_recovery_data.py` (live policy
 rollout → StallDetector `empty`/`motion` handover → scripted LiftPot `Retry`; dry-run on
 10 v7 failed eval seeds: 7/10 recovered; remaining 2 (2000107/2000108) hit 200-step budget
