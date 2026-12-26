@@ -9,7 +9,15 @@ from roboeval_sol.data import action_repr as ar
 from roboeval_sol.data.advantages import compute_advantages
 from roboeval_sol.data.dataset import RoboEvalDataset, StoreSource
 from roboeval_sol.data.normalize import NormStats, compute_norm_stats
-from roboeval_sol.data.store import StoreReader, StoreWriter, encode_jpeg, list_stores, write_array
+from roboeval_sol.data.store import (
+    StoreReader,
+    StoreWriter,
+    encode_jpeg,
+    list_stores,
+    merge_stores,
+    validate_store,
+    write_array,
+)
 from roboeval_sol.data.targets import frame_targets, episode_value_summary, togo_targets
 from roboeval_sol.data.tasks import STAGE_COUNT
 
@@ -118,6 +126,34 @@ def test_store_roundtrip_and_write_array(tmp_path):
     assert np.all(StoreReader(root).arrays["advantage"] == 0)
     with pytest.raises(ValueError):
         write_array(root, "advantage", np.zeros(3))
+
+
+def test_merge_stores_and_validate(tmp_path):
+    s0 = _write_store(tmp_path / "s0", T=12, seed=0, success=True)
+    s1 = _write_store(tmp_path / "s1", T=7, seed=1, success=False)
+    assert validate_store(s0) == [] and validate_store(s1) == []
+    out = merge_stores([s0, s1], tmp_path / "merged", info={"workers": 2})
+    assert validate_store(out) == []
+    r = StoreReader(out)
+    assert len(r.episodes) == 2
+    assert [int(e["length"]) for e in r.episodes] == [12, 7]
+    assert [bool(e["success"]) for e in r.episodes] == [True, False]
+    assert len(r) == 19
+    assert r.meta["info"]["workers"] == 2
+    np.testing.assert_allclose(r.arrays["actions"][:12], StoreReader(s0).arrays["actions"])
+    assert r.image("head", 0).shape == (8, 8, 3)
+    # schema mismatch is rejected
+    s2 = _write_store(tmp_path / "s2", T=5, cameras=("head", "front"), seed=2)
+    with pytest.raises(ValueError):
+        merge_stores([s0, s2], tmp_path / "bad")
+    # validation reports a corrupted store
+    bad = tmp_path / "badcopy"
+    import shutil as _sh
+
+    _sh.copytree(s0, bad)
+    meta = bad / "meta.json"
+    meta.write_text(meta.read_text().replace('"num_frames": 12', '"num_frames": 99'))
+    assert validate_store(bad)
 
 
 def test_targets_and_masks():

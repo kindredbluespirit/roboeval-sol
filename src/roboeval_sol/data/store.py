@@ -229,3 +229,160 @@ def list_stores(paths: Iterable[str | Path]) -> List[Path]:
         elif p.is_dir():
             out.extend(sorted(q.parent for q in p.glob("*/meta.json")))
     return out
+
+
+def shutil_rmtree(path: Path) -> None:
+    import shutil
+
+    if path.exists():
+        shutil.rmtree(path)
+
+
+def merge_stores(
+    shard_roots: Sequence[str | Path],
+    out_root: str | Path,
+    *,
+    info: Optional[Dict[str, Any]] = None,
+    overwrite: bool = False,
+) -> Path:
+    """Merge shard stores into a single store at ``out_root`` (atomic via temp dir rename).
+
+    All shards must share fps, cameras, array keys/shapes/dtypes and be readable.
+    Episode metadata is preserved; ``episode_index``/``frame_index`` are regenerated.
+    """
+    shard_roots = [Path(p) for p in shard_roots]
+    if not shard_roots:
+        raise ValueError("merge_stores: no shard stores")
+    out_root = Path(out_root)
+    if out_root.exists() and not overwrite:
+        raise ValueError(f"merge_stores: {out_root} exists")
+    readers = [StoreReader(r, load_arrays=True) for r in shard_roots]
+    base = readers[0]
+    cameras = list(base.cameras)
+    fps = int(base.meta["fps"])
+    array_specs = {
+        k: v for k, v in base.meta["arrays"].items() if k not in ("episode_index", "frame_index")
+    }
+    for r in readers[1:]:
+        if list(r.cameras) != cameras:
+            raise ValueError(f"merge_stores: camera mismatch {r.cameras} vs {cameras}")
+        if int(r.meta["fps"]) != fps:
+            raise ValueError(f"merge_stores: fps mismatch {r.meta['fps']} vs {fps}")
+        specs = {k: v for k, v in r.meta["arrays"].items() if k not in ("episode_index", "frame_index")}
+        if specs != array_specs:
+            raise ValueError(f"merge_stores: array schema mismatch in {r.root}")
+    merged_info = dict(base.meta.get("info", {}))
+    if info:
+        merged_info.update(info)
+
+    tmp = out_root.with_name(out_root.name + ".merging")
+    if tmp.exists():
+        shutil_rmtree(tmp)
+    writer = StoreWriter(tmp, cameras=cameras, fps=fps, info=merged_info)
+    try:
+        for r in readers:
+            for ep in r.episodes:
+                start, length = int(ep["start"]), int(ep["length"])
+                arrays = {k: r.arrays[k][start : start + length] for k in array_specs}
+                images = {
+                    c: [bytes(r.image_bytes(c, f)) for f in range(start, start + length)]
+                    for c in cameras
+                }
+                ep_info = {
+                    k: v for k, v in ep.items()
+                    if k not in ("episode_index", "start", "length")
+                }
+                writer.add_episode(arrays, images, ep_info)
+        writer.close()
+    except BaseException:
+        try:
+            writer.close()
+        except Exception:
+            pass
+        shutil_rmtree(tmp)
+        raise
+    if out_root.exists():
+        shutil_rmtree(out_root)
+    os.replace(tmp, out_root)
+    return out_root
+
+
+def validate_store(root: str | Path) -> List[str]:
+    """Return a list of validation errors for a store (empty list means valid)."""
+    root = Path(root)
+    errors: List[str] = []
+    meta_path = root / "meta.json"
+    if not meta_path.exists():
+        return [f"{root}: missing meta.json"]
+    try:
+        meta = json.loads(meta_path.read_text())
+    except Exception as e:  # noqa: BLE001
+        return [f"{root}: unreadable meta.json: {e}"]
+    if meta.get("format") != FORMAT:
+        errors.append(f"{root}: unexpected format {meta.get('format')!r}")
+    num_frames = int(meta.get("num_frames", -1))
+    num_episodes = int(meta.get("num_episodes", -1))
+    if num_frames < 0:
+        errors.append(f"{root}: negative num_frames")
+    cameras = list(meta.get("cameras", []))
+    for k, spec in meta.get("arrays", {}).items():
+        p = root / "arrays" / f"{k}.npy"
+        if not p.exists():
+            errors.append(f"{root}: missing array {k}")
+            continue
+        try:
+            arr = np.load(p, mmap_mode="r")
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{root}: unreadable array {k}: {e}")
+            continue
+        if len(arr) != num_frames:
+            errors.append(f"{root}: array {k} has {len(arr)} rows, expected {num_frames}")
+        if list(arr.shape[1:]) != list(spec.get("shape", [])):
+            errors.append(f"{root}: array {k} shape {arr.shape[1:]} != {spec.get('shape')}")
+        if str(arr.dtype) != str(spec.get("dtype")):
+            errors.append(f"{root}: array {k} dtype {arr.dtype} != {spec.get('dtype')}")
+    for c in cameras:
+        bin_p = root / "images" / f"{c}.bin"
+        off_p = root / "images" / f"{c}.offsets.npy"
+        if not bin_p.exists() or not off_p.exists():
+            errors.append(f"{root}: missing image files for camera {c}")
+            continue
+        try:
+            offs = np.load(off_p)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{root}: unreadable offsets for {c}: {e}")
+            continue
+        if len(offs) != num_frames + 1:
+            errors.append(f"{root}: {c} offsets length {len(offs)} != {num_frames + 1}")
+        elif num_frames >= 0:
+            if int(offs[0]) != 0:
+                errors.append(f"{root}: {c} offsets[0] != 0")
+            if np.any(np.diff(offs) < 0):
+                errors.append(f"{root}: {c} offsets not monotonic")
+            size = bin_p.stat().st_size
+            if int(offs[-1]) > size:
+                errors.append(f"{root}: {c} last offset {int(offs[-1])} > bin size {size}")
+    eps_path = root / "episodes.json"
+    if not eps_path.exists():
+        errors.append(f"{root}: missing episodes.json")
+        return errors
+    try:
+        episodes = json.loads(eps_path.read_text())
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"{root}: unreadable episodes.json: {e}")
+        return errors
+    if len(episodes) != num_episodes:
+        errors.append(f"{root}: episodes.json has {len(episodes)} entries, meta says {num_episodes}")
+    cursor = 0
+    for i, ep in enumerate(episodes):
+        start, length = int(ep.get("start", -1)), int(ep.get("length", -1))
+        if start != cursor:
+            errors.append(f"{root}: episode {i} starts at {start}, expected {cursor}")
+        if length <= 0:
+            errors.append(f"{root}: episode {i} non-positive length {length}")
+        if ep.get("episode_index") != i:
+            errors.append(f"{root}: episode {i} episode_index {ep.get('episode_index')}")
+        cursor = start + max(length, 0)
+    if cursor != num_frames:
+        errors.append(f"{root}: episodes cover {cursor} frames, meta says {num_frames}")
+    return errors
