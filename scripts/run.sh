@@ -73,6 +73,7 @@ SAVE_EVERY="${SAVE_EVERY:-1000}"
 LOG_EVERY="${LOG_EVERY:-10}"
 REFRESH_EVERY="${REFRESH_EVERY:-20}"
 TRAIN_GPU="${TRAIN_GPU:-0}"
+TRAIN_NPROC="${TRAIN_NPROC:-2}"
 SERVE_GPU="${SERVE_GPU:-2}"
 SERVE_VRAM_FRACTION="${SERVE_VRAM_FRACTION:-0.45}"
 MUJOCO_EGL_DEVICE_ID="${MUJOCO_EGL_DEVICE_ID:-2}"
@@ -116,7 +117,7 @@ export BC_STEPS BC_GATE_SUCCESS BC_GATE_TP REQUIRE_BC_GATE ROLLOUT_WINDOW ROLLOU
 export SCRIPTED_WEIGHT ROLLOUT_WEIGHT USE_CFG CFG_WEIGHT ROLLOUT_SUCCESS_ONLY SCRIPTED_FORCE_ACTIVE SCRIPTED_ROUND_EVERY SCRIPTED_DECAY SCRIPTED_DECAY_STEPS
 export ADV_SCORE_EXACT ADV_USE_PRED_VALUE ADV_LAM ADV_COMPLETION_WEIGHT
 export BETA1 BETA2 WARMUP_STEPS DECAY_STEPS MIN_LR
-export SAVE_EVERY LOG_EVERY REFRESH_EVERY TRAIN_GPU SERVE_GPU LOOP_ROUNDS LOOP_SLEEP SERVER_URL
+export SAVE_EVERY LOG_EVERY REFRESH_EVERY TRAIN_GPU TRAIN_NPROC SERVE_GPU LOOP_ROUNDS LOOP_SLEEP SERVER_URL
 export SERVE_VRAM_FRACTION MUJOCO_EGL_DEVICE_ID COLLECT_WORKERS
 export EVAL_GUI_EPISODES EVAL_GUI_DISPLAY
 export BUCKET SYNC_INTERVAL
@@ -243,7 +244,7 @@ Commands:
 Environment overrides (defaults):
   RUN=runs/run1 STORES=data/stores/scripted PORT=8765
   RESUME_FROM="" (optional explicit checkpoint dir to resume from; overrides --resume)
-  TRAIN_GPU=0 SERVE_GPU=$SERVE_GPU SERVE_VRAM_FRACTION=$SERVE_VRAM_FRACTION BATCH_SIZE=4 LR=5e-5 TRAIN_STEPS=30000 BC_STEPS=$BC_STEPS
+  TRAIN_GPU=0 TRAIN_NPROC=$TRAIN_NPROC (2 = DDP on both A4500s; batch_size is per GPU) SERVE_GPU=$SERVE_GPU SERVE_VRAM_FRACTION=$SERVE_VRAM_FRACTION BATCH_SIZE=4 LR=5e-5 TRAIN_STEPS=30000 BC_STEPS=$BC_STEPS
   COLLECT_WORKERS=$COLLECT_WORKERS MUJOCO_EGL_DEVICE_ID=$MUJOCO_EGL_DEVICE_ID ROLLOUT_CPUS=$ROLLOUT_CPUS ROLLOUT_MEM_MAX=$ROLLOUT_MEM_MAX
   BC_GATE_SUCCESS=$BC_GATE_SUCCESS BC_GATE_TP=$BC_GATE_TP REQUIRE_BC_GATE=$REQUIRE_BC_GATE
   ROLLOUT_WINDOW=$ROLLOUT_WINDOW ROLLOUT_DECAY=$ROLLOUT_DECAY ROLLOUT_DECAY_STEPS=$ROLLOUT_DECAY_STEPS
@@ -366,34 +367,34 @@ do_train() {
     read -r -a REC_ARR <<< "$RECOVERY_STORES"
     rec_args=(--recovery-stores "${REC_ARR[@]}" --recovery-weight "$RECOVERY_WEIGHT" --recovery-advantage "$RECOVERY_ADVANTAGE")
   fi
+  # DDP: TRAIN_NPROC>1 runs `torchrun --nproc_per_node` on TRAIN_GPU..TRAIN_GPU+N-1.
+  local devices="$TRAIN_GPU" runner=() i
+  if [[ "$TRAIN_NPROC" -gt 1 ]]; then
+    for ((i = 1; i < TRAIN_NPROC; i++)); do devices+=",$((TRAIN_GPU + i))"; done
+    runner=(-m torch.distributed.run --standalone --nnodes=1 --nproc_per_node="$TRAIN_NPROC")
+  fi
+  local -a train_args=(
+    "$ROOT/scripts/train.py"
+    --run "$RUN" --scripted-stores "$STORES" --rollout-dir "$RUN/rollouts"
+    --steps "$TRAIN_STEPS" --batch-size "$BATCH_SIZE" --lr "$LR" --device cuda:0
+    --beta1 "$BETA1" --beta2 "$BETA2" --warmup-steps "$WARMUP_STEPS" --decay-steps "$DECAY_STEPS" --min-lr "$MIN_LR"
+    --rollout-window "$ROLLOUT_WINDOW" --rollout-decay "$ROLLOUT_DECAY" --rollout-decay-steps "$ROLLOUT_DECAY_STEPS"
+    --scripted-weight "$SCRIPTED_WEIGHT" --rollout-weight "$ROLLOUT_WEIGHT"
+    --scripted-decay "$SCRIPTED_DECAY" --scripted-decay-steps "$SCRIPTED_DECAY_STEPS"
+    "${rec_args[@]}" "${success_arg[@]}" "${adv_args[@]}"
+    --save-every "$SAVE_EVERY" --log-every "$LOG_EVERY" --refresh-every "$REFRESH_EVERY"
+    --resume "${resume_from_args[@]}"
+  )
   if [[ $FG -eq 1 ]]; then
     log_section "$LOG_DIR/train.log" "train (fg)"
-    env PYTHONPATH="$ROOT/src" CUDA_VISIBLE_DEVICES="$TRAIN_GPU" "$TRAIN_PY" "$ROOT/scripts/train.py" \
-      --run "$RUN" --scripted-stores "$STORES" --rollout-dir "$RUN/rollouts" \
-      --steps "$TRAIN_STEPS" --batch-size "$BATCH_SIZE" --lr "$LR" --device cuda:0 \
-      --beta1 "$BETA1" --beta2 "$BETA2" --warmup-steps "$WARMUP_STEPS" --decay-steps "$DECAY_STEPS" --min-lr "$MIN_LR" \
-      --rollout-window "$ROLLOUT_WINDOW" --rollout-decay "$ROLLOUT_DECAY" --rollout-decay-steps "$ROLLOUT_DECAY_STEPS" \
-      --scripted-weight "$SCRIPTED_WEIGHT" --rollout-weight "$ROLLOUT_WEIGHT" \
-      --scripted-decay "$SCRIPTED_DECAY" --scripted-decay-steps "$SCRIPTED_DECAY_STEPS" \
-      "${rec_args[@]}" "${success_arg[@]}" "${adv_args[@]}" \
-      --save-every "$SAVE_EVERY" --log-every "$LOG_EVERY" --refresh-every "$REFRESH_EVERY" \
-      --resume "${resume_from_args[@]}" "$@" 2>&1 | tee -a "$LOG_DIR/train.log"
+    env PYTHONPATH="$ROOT/src" CUDA_VISIBLE_DEVICES="$devices" "$TRAIN_PY" "${runner[@]}" "${train_args[@]}" "$@" 2>&1 | tee -a "$LOG_DIR/train.log"
     return
   fi
   if is_running trainer; then echo "trainer already running (pid $(cat "$(pid_file trainer)"))"; return 0; fi
   log_section "$LOG_DIR/train.log" "train"
-  nohup env PYTHONPATH="$ROOT/src" CUDA_VISIBLE_DEVICES="$TRAIN_GPU" "$TRAIN_PY" "$ROOT/scripts/train.py" \
-    --run "$RUN" --scripted-stores "$STORES" --rollout-dir "$RUN/rollouts" \
-    --steps "$TRAIN_STEPS" --batch-size "$BATCH_SIZE" --lr "$LR" --device cuda:0 \
-    --beta1 "$BETA1" --beta2 "$BETA2" --warmup-steps "$WARMUP_STEPS" --decay-steps "$DECAY_STEPS" --min-lr "$MIN_LR" \
-    --rollout-window "$ROLLOUT_WINDOW" --rollout-decay "$ROLLOUT_DECAY" --rollout-decay-steps "$ROLLOUT_DECAY_STEPS" \
-    --scripted-weight "$SCRIPTED_WEIGHT" --rollout-weight "$ROLLOUT_WEIGHT" \
-    --scripted-decay "$SCRIPTED_DECAY" --scripted-decay-steps "$SCRIPTED_DECAY_STEPS" \
-    "${rec_args[@]}" "${success_arg[@]}" "${adv_args[@]}" \
-    --save-every "$SAVE_EVERY" --log-every "$LOG_EVERY" --refresh-every "$REFRESH_EVERY" \
-    --resume "${resume_from_args[@]}" "$@" >> "$LOG_DIR/train.log" 2>&1 < /dev/null &
+  nohup env PYTHONPATH="$ROOT/src" CUDA_VISIBLE_DEVICES="$devices" "$TRAIN_PY" "${runner[@]}" "${train_args[@]}" "$@" >> "$LOG_DIR/train.log" 2>&1 < /dev/null &
   echo $! > "$(pid_file trainer)"
-  echo "started trainer pid $! -> $LOG_DIR/train.log"
+  echo "started trainer pid $! (nproc=$TRAIN_NPROC devices=$devices) -> $LOG_DIR/train.log"
 }
 
 do_bc() {

@@ -30,6 +30,7 @@ from pathlib import Path
 import numpy as np
 os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 import torch
+import torch.distributed as dist
 from torch.utils.data import DataLoader, WeightedRandomSampler
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,6 +57,25 @@ from roboeval_sol.training.collate import (  # noqa: E402
     publish_latest,
     save_checkpoint,
 )
+
+
+class _DDPPolicy(torch.nn.parallel.DistributedDataParallel):
+    """DDP wrapper that forwards unknown attribute lookups to the wrapped policy.
+
+    DDP only intercepts ``forward``; our trainer/algorithm also call policy
+    methods/attributes (``get_optim_params``, ``save_pretrained``, ``config``,
+    ``update_value_target``) and those must resolve on the underlying policy.
+    """
+
+    def __getattr__(self, name: str):
+        try:
+            return super().__getattr__(name)
+        except AttributeError:
+            modules = self.__dict__.get("_modules", {})
+            module = modules.get("module") if isinstance(modules, dict) else None
+            if module is not None:
+                return getattr(module, name)
+            raise
 
 
 def _count_frames(paths: list[Path], *, success_only: bool = False) -> int:
@@ -175,14 +195,25 @@ def _rollout_rounds_and_decays(
     return rounds, decays
 
 
-def _make_iterator(dataset: RoboEvalDataset, batch_size: int, num_workers: int, seed: int):
+def _make_iterator(
+    dataset: RoboEvalDataset,
+    batch_size: int,
+    num_workers: int,
+    seed: int,
+    *,
+    rank: int = 0,
+    world_size: int = 1,
+):
     if len(dataset) < batch_size:
         raise ValueError(f"Dataset has {len(dataset)} frames but batch_size={batch_size}.")
     gen = torch.Generator()
-    gen.manual_seed(seed)
+    # Each data-parallel rank samples from the same weighted distribution with
+    # an independent seed (so ranks see different minibatches).
+    gen.manual_seed(seed + 1000003 * rank)
+    num_samples = len(dataset) if world_size <= 1 else max(batch_size, len(dataset) // world_size)
     sampler = WeightedRandomSampler(
         torch.as_tensor(dataset.weights, dtype=torch.float64),
-        num_samples=len(dataset),
+        num_samples=num_samples,
         replacement=True,
         generator=gen,
     )
@@ -355,6 +386,8 @@ def main() -> int:
                    help="explicit checkpoint directory to resume from (overrides --resume)")
     p.add_argument("--no-tracking", action="store_true",
                    help="disable MLflow tracking for this run (also RBE_TRACKING=0)")
+    p.add_argument("--ddp-find-unused", action="store_true",
+                   help="DDP find_unused_parameters (slower; only if the model has unused heads)")
     args = p.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -363,33 +396,57 @@ def main() -> int:
     rollout_dir = args.rollout_dir or (args.run / "rollouts")
     rollout_dir.mkdir(parents=True, exist_ok=True)
     metrics_path = args.run / "train_metrics.jsonl"
+
+    # Multi-GPU data parallel via torchrun (`WORLD_SIZE>1` + RANK/LOCAL_RANK env);
+    # single-process runs keep the exact previous behavior (rank 0, world 1).
+    world_size = int(os.environ.get("WORLD_SIZE", "1") or 1)
+    local_rank = int(os.environ.get("LOCAL_RANK", "0") or 0)
+    distributed = world_size > 1
+    if distributed:
+        if not dist.is_initialized():
+            dist.init_process_group(backend="nccl")
+        torch.cuda.set_device(local_rank)
+        device = torch.device(f"cuda:{local_rank}")
+        rank = dist.get_rank()
+    else:
+        rank = 0
+        device = torch.device(args.device)
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
-    device = torch.device(args.device)
 
-    # Experiment tracking + provenance (graceful no-op if MLflow/server unavailable).
+    # Experiment tracking + provenance (rank 0 only; graceful no-op if MLflow/server unavailable).
     tracker = Tracker(
         args.run,
-        enabled=(not args.no_tracking) and tracking_enabled_from_env(),
+        enabled=(rank == 0) and (not args.no_tracking) and tracking_enabled_from_env(),
         run_name=args.run.name,
     )
-    git = git_info(ROOT)
-    started = tracker.start(tags={
-        "task": os.environ.get("TASK") or "unspecified",
-        "mode": "bc" if args.bc_only else "rl",
-        "run_name": args.run.name,
-        "git_sha": git.get("sha"),
-        "git_branch": git.get("branch"),
-        "git_dirty": git.get("dirty"),
-    })
-    manifest_path = write_manifest(
-        ROOT, args.run, extra={"task": os.environ.get("TASK") or None, "mode": "bc" if args.bc_only else "rl"}
-    )
-    if started:
-        tracker.log_params({f"arg_{k}": v for k, v in sorted(vars(args).items())})
-        tracker.log_artifact(manifest_path)
-        if tracker.run_id:
-            tracker.set_tags({"mlflow_run_id": tracker.run_id})
+    started = False
+    if rank == 0:
+        git = git_info(ROOT)
+        started = tracker.start(tags={
+            "task": os.environ.get("TASK") or "unspecified",
+            "mode": "bc" if args.bc_only else "rl",
+            "run_name": args.run.name,
+            "git_sha": git.get("sha"),
+            "git_branch": git.get("branch"),
+            "git_dirty": git.get("dirty"),
+            "world_size": world_size,
+        })
+        manifest_path = write_manifest(
+            ROOT, args.run,
+            extra={"task": os.environ.get("TASK") or None, "mode": "bc" if args.bc_only else "rl",
+                   "world_size": world_size},
+        )
+        if started:
+            tracker.log_params({f"arg_{k}": v for k, v in sorted(vars(args).items())})
+            tracker.log_params({"world_size": world_size, "batch_size_effective": args.batch_size * world_size})
+            tracker.log_artifact(manifest_path)
+            if tracker.run_id:
+                tracker.set_tags({"mlflow_run_id": tracker.run_id})
+    if distributed:
+        log.info("distributed training: rank=%d/%d local_rank=%d device=%s", rank, world_size, local_rank, device)
+    if rank != 0:
+        log.setLevel(logging.WARNING)
 
     # discover stores
     scripted_roots = list_stores(args.scripted_stores)
@@ -427,6 +484,14 @@ def main() -> int:
         norm_path = args.norm_stats or (args.run / "norm_stats.json")
         if norm_path.exists():
             norm_stats = NormStats.load(norm_path)
+        elif distributed:
+            # Only rank 0 computes/writes norm stats; others wait and load it.
+            if rank == 0:
+                log.info("computing norm stats from %s", [str(p) for p in scripted_roots or all_data_stores])
+                norm_stats = compute_norm_stats(scripted_roots or all_data_stores)
+                norm_stats.save(norm_path)
+            dist.barrier()
+            norm_stats = NormStats.load(norm_path)
         else:
             log.info("computing norm stats from %s", [str(p) for p in scripted_roots or all_data_stores])
             norm_stats = compute_norm_stats(scripted_roots or all_data_stores)
@@ -444,6 +509,15 @@ def main() -> int:
 
         policy = SmolVLARoboEvalPolicy(config).to(device)
         camera_map = tuple((mk, cam) for mk, cam in DEFAULT_CAMERA_MAP if mk in model_keys)
+    if distributed:
+        policy = _DDPPolicy(
+            policy,
+            device_ids=[local_rank],
+            output_device=None,
+            find_unused_parameters=args.ddp_find_unused,
+        )
+        # Decorrelate flow-noise sampling across ranks (params/grads are synced by DDP).
+        torch.manual_seed(args.seed + 7919 * rank)
     policy.train()
 
     algo_cfg = RECAPConfig(
@@ -498,7 +572,8 @@ def main() -> int:
             tracker.set_tags({"checkpoint_latest": str(ckpt)})
         return ckpt
 
-    def refresh(step_now: int, tag: str) -> tuple[RoboEvalDataset, object]:
+    def _collect_sources(step_now: int, tag: str) -> dict:
+        # Side effects (advantage file writes) must only run on rank 0.
         scripted_now, scripted_decays_now = _scripted_roots_and_decays(
             args.run,
             args.scripted_stores,
@@ -527,6 +602,20 @@ def main() -> int:
                     completion_weight=args.adv_completion_weight,
                 )
         recovery_now = list_stores(args.recovery_stores) if args.recovery_stores else []
+        return {
+            "scripted": [str(p) for p in scripted_now],
+            "scripted_decays": dict(scripted_decays_now),
+            "rounds": [str(p) for p in rounds_now],
+            "decays": dict(decays_now),
+            "recovery": [str(p) for p in recovery_now],
+        }
+
+    def _build_from_sources(sources: dict, step_now: int, tag: str) -> tuple[RoboEvalDataset, object]:
+        scripted_now = [Path(p) for p in sources["scripted"]]
+        scripted_decays_now = sources["scripted_decays"]
+        rounds_now = [Path(p) for p in sources["rounds"]]
+        decays_now = sources["decays"]
+        recovery_now = [Path(p) for p in sources["recovery"]]
         dataset = _build_dataset(
             scripted_paths=scripted_now,
             rollout_paths=rounds_now,
@@ -543,46 +632,61 @@ def main() -> int:
             recovery_weight=args.recovery_weight,
             recovery_advantage=args.recovery_advantage,
         )
-        loader = _make_iterator(dataset, args.batch_size, args.num_workers, args.seed + start_step)
+        loader = _make_iterator(
+            dataset, args.batch_size, args.num_workers, args.seed + start_step,
+            rank=rank, world_size=world_size,
+        )
         # infinite batch iterator
         def gen():
             while True:
                 for batch in loader:
                     yield batch
-        mix = []
-        for p in scripted_now:
-            mix.append(f"{p.name}={_count_frames([p])}f x{scripted_decays_now.get(p.name, 1.0):.2f}")
-        for p in recovery_now:
-            mix.append(f"rec:{p.name}={_count_frames([p])}f x{args.recovery_weight:.2f}(A={args.recovery_advantage:+.1f})")
-        if args.bc_only:
-            mix.append("rollouts=off(bc-only)")
-        else:
-            for p in rounds_now:
-                mix.append(
-                    f"{p.name}={_count_frames([p], success_only=args.rollout_success_only)}f"
-                    f" x{decays_now.get(p.name, 1.0):.2f}"
-                )
-        msg = (
-            f"[data] {tag}: dataset {len(dataset)} frames "
-            f"({len(scripted_now)} scripted stores, {len(recovery_now)} recovery stores, {len(rounds_now)} rollout rounds), "
-            f"cameras={[mk for mk, _ in dataset.camera_map]}, mix: {', '.join(mix) or 'none'}"
-        )
-        log.info("%s", msg)
-        print(msg, flush=True)
-        if started:
-            tracker.log_metrics(
-                {
-                    "data/frames": len(dataset),
-                    "data/scripted_stores": len(scripted_now),
-                    "data/recovery_stores": len(recovery_now),
-                    "data/rollout_rounds": len(rounds_now),
-                },
-                step=step_now,
+        if rank == 0:
+            mix = []
+            for p in scripted_now:
+                mix.append(f"{p.name}={_count_frames([p])}f x{scripted_decays_now.get(p.name, 1.0):.2f}")
+            for p in recovery_now:
+                mix.append(f"rec:{p.name}={_count_frames([p])}f x{args.recovery_weight:.2f}(A={args.recovery_advantage:+.1f})")
+            if args.bc_only:
+                mix.append("rollouts=off(bc-only)")
+            else:
+                for p in rounds_now:
+                    mix.append(
+                        f"{p.name}={_count_frames([p], success_only=args.rollout_success_only)}f"
+                        f" x{decays_now.get(p.name, 1.0):.2f}"
+                    )
+            msg = (
+                f"[data] {tag}: dataset {len(dataset)} frames "
+                f"({len(scripted_now)} scripted stores, {len(recovery_now)} recovery stores, {len(rounds_now)} rollout rounds), "
+                f"cameras={[mk for mk, _ in dataset.camera_map]}, mix: {', '.join(mix) or 'none'}"
             )
-            with mix_path.open("a") as f:
-                f.write(json.dumps({"step": step_now, "tag": tag, "mix": mix,
-                                    "frames": len(dataset)}) + "\n")
+            log.info("%s", msg)
+            print(msg, flush=True)
+            if started:
+                tracker.log_metrics(
+                    {
+                        "data/frames": len(dataset),
+                        "data/scripted_stores": len(scripted_now),
+                        "data/recovery_stores": len(recovery_now),
+                        "data/rollout_rounds": len(rounds_now),
+                    },
+                    step=step_now,
+                )
+                with mix_path.open("a") as f:
+                    f.write(json.dumps({"step": step_now, "tag": tag, "mix": mix,
+                                        "frames": len(dataset)}) + "\n")
         return dataset, gen()
+
+    def refresh(step_now: int, tag: str) -> tuple[RoboEvalDataset, object]:
+        # Rank 0 computes the data mix (and writes advantages); all ranks build
+        # the dataset/loader from the broadcast source paths.
+        if distributed:
+            payload = [_collect_sources(step_now, tag) if rank == 0 else None]
+            dist.broadcast_object_list(payload, src=0)
+            sources = payload[0]
+        else:
+            sources = _collect_sources(step_now, tag)
+        return _build_from_sources(sources, step_now, tag)
 
     if args.bc_only:
         print("[train] BC-only mode: scripted stores only; rollout refresh disabled", flush=True)
@@ -595,9 +699,12 @@ def main() -> int:
     )
     # make an initial checkpoint so a parallel collector can start immediately
     if ckpt_before is None:
-        ckpt0 = _save_ckpt(0)
-        publish_latest(args.run, ckpt0)
-        log.info("saved initial checkpoint %s", ckpt0)
+        if rank == 0:
+            ckpt0 = _save_ckpt(0)
+            publish_latest(args.run, ckpt0)
+            log.info("saved initial checkpoint %s", ckpt0)
+        if distributed:
+            dist.barrier()
 
     if start_step >= args.steps:
         print(
@@ -614,11 +721,19 @@ def main() -> int:
     t0 = time.time()
     last_log_step = start_step
     t_start = time.time()
+    def _save_and_publish(step_value: int) -> None:
+        if rank == 0:
+            ckpt = _save_ckpt(step_value)
+            publish_latest(args.run, ckpt)
+            log.info("saved checkpoint %s", ckpt)
+        if distributed:
+            dist.barrier()
+
     for step_idx in range(start_step, args.steps):
         if stop["requested"]:
-            ckpt = _save_ckpt(step_idx)
-            publish_latest(args.run, ckpt)
-            log.info("stop signal received at step %d; saved %s and exiting", step_idx, ckpt)
+            if rank == 0:
+                log.info("stop signal received at step %d; saving checkpoint and exiting", step_idx)
+            _save_and_publish(step_idx)
             break
         if (
             not args.bc_only
@@ -626,14 +741,20 @@ def main() -> int:
             and step_idx > start_step
             and (step_idx - start_step) % args.refresh_every == 0
         ):
-            rounds_now = _completed_rounds(rollout_dir)
-            new_sig = (
-                _round_signature(rounds_now),
-                _store_signature(args.scripted_stores),
-                _store_signature(args.recovery_stores or []),
-            )
-            if new_sig != sig:
-                sig = new_sig
+            flag = torch.zeros(1, dtype=torch.int32, device=device)
+            if rank == 0:
+                rounds_now = _completed_rounds(rollout_dir)
+                new_sig = (
+                    _round_signature(rounds_now),
+                    _store_signature(args.scripted_stores),
+                    _store_signature(args.recovery_stores or []),
+                )
+                if new_sig != sig:
+                    sig = new_sig
+                    flag[0] = 1
+            if distributed:
+                dist.broadcast(flag, src=0)
+            if bool(flag.item()):
                 dataset, batch_iter = refresh(step_idx, f"refresh@{step_idx}")
         batch = next(batch_iter)
         if args.train_horizon > 0 and "action_is_pad" in batch:
@@ -644,34 +765,43 @@ def main() -> int:
         stats = algo.update(iter([batch]))
         step = step_idx + 1
         if args.log_every > 0 and (step % args.log_every == 0 or step == args.steps):
-            losses = stats.losses
-            line = {
-                "step": step,
-                "time": round(time.time() - t0, 1),
-                **{k: round(float(v), 6) for k, v in losses.items()},
-                "grad_norm": round(float(stats.grad_norms.get("actor", 0.0)), 4),
-            }
-            print(json.dumps(line), flush=True)
-            with metrics_path.open("a") as f:
-                f.write(json.dumps(line) + "\n")
-            if started:
-                mlog = {k: v for k, v in line.items() if k != "time"}
-                mlog["steps_per_s"] = round((step - start_step) / max(time.time() - t_start, 1e-9), 4)
-                opt = algo.get_optimizers().get("actor")
-                if opt is not None and opt.param_groups:
-                    mlog["lr"] = float(opt.param_groups[0]["lr"])
-                tracker.log_metrics(mlog, step=step)
-            last_log_step = step
+            values = {k: float(v) for k, v in stats.losses.items()}
+            values["grad_norm"] = float(stats.grad_norms.get("actor", 0.0))
+            if distributed:
+                keys = sorted(values)
+                tvec = torch.tensor([values[k] for k in keys], dtype=torch.float64, device=device)
+                dist.all_reduce(tvec, op=dist.ReduceOp.SUM)
+                tvec = tvec / world_size
+                values = {k: float(v) for k, v in zip(keys, tvec.cpu().tolist())}
+            if rank == 0:
+                line = {
+                    "step": step,
+                    "time": round(time.time() - t0, 1),
+                    **{k: round(v, 6) for k, v in values.items()},
+                }
+                print(json.dumps(line), flush=True)
+                with metrics_path.open("a") as f:
+                    f.write(json.dumps(line) + "\n")
+                if started:
+                    mlog = {k: v for k, v in line.items() if k != "time"}
+                    mlog["steps_per_s"] = round((step - start_step) / max(time.time() - t_start, 1e-9), 4)
+                    opt = algo.get_optimizers().get("actor")
+                    if opt is not None and opt.param_groups:
+                        mlog["lr"] = float(opt.param_groups[0]["lr"])
+                    tracker.log_metrics(mlog, step=step)
+                last_log_step = step
         if args.save_every > 0 and (step % args.save_every == 0 or step == args.steps):
-            ckpt = _save_ckpt(step)
-            publish_latest(args.run, ckpt)
-            log.info("saved checkpoint %s", ckpt)
-    log.info("done: %d steps in %.1fs", args.steps, time.time() - t0)
-    if started:
-        tracker.log_artifact(metrics_path)
-        if mix_path.exists():
-            tracker.log_artifact(mix_path)
-        tracker.end()
+            _save_and_publish(step)
+    if rank == 0:
+        log.info("done: %d steps in %.1fs", args.steps, time.time() - t0)
+        if started:
+            tracker.log_artifact(metrics_path)
+            if mix_path.exists():
+                tracker.log_artifact(mix_path)
+            tracker.end()
+    if distributed:
+        dist.barrier()
+        dist.destroy_process_group()
     return 0
 
 

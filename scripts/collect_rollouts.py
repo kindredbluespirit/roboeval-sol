@@ -584,7 +584,7 @@ def main() -> int:
                     out / "summary.json",
                     prefix=phase,
                     step=step,
-                    artifact_subdir=f"{phase}s/{out.name}",
+                    artifact_subdir=(f"rollouts/{out.name}" if phase == "rollout" else f"eval/{out.name}"),
                     extra_tags={
                         "last_checkpoint": str(checkpoint),
                         "last_policy_step": step,
