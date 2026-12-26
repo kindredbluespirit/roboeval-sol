@@ -341,8 +341,16 @@ def main() -> int:
     p.add_argument("--port", type=int, default=8765)
     default_dev = "cuda:1" if torch.cuda.device_count() > 1 else ("cuda:0" if torch.cuda.is_available() else "cpu")
     p.add_argument("--device", default=default_dev)
+    p.add_argument("--vram-fraction", type=float,
+                   default=float(os.environ.get("RBE_SERVER_VRAM_FRACTION", "0.0") or 0.0),
+                   help="cap this process to a fraction of the visible GPU's VRAM "
+                        "(use when serving on the shared display GPU; 0 = no cap)")
     a = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", force=True)
+    if a.vram_fraction and a.vram_fraction > 0 and torch.cuda.is_available():
+        frac = min(max(float(a.vram_fraction), 0.05), 1.0)
+        torch.cuda.set_per_process_memory_fraction(frac, 0)
+        log.info("capped policy server VRAM to %.2f of visible GPU", frac)
     ckpt = a.checkpoint or (latest_checkpoint(a.run) if a.run else None)
     if ckpt is None:
         raise SystemExit("Provide --checkpoint or a --run containing policies/LATEST")

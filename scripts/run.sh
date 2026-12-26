@@ -73,7 +73,12 @@ SAVE_EVERY="${SAVE_EVERY:-1000}"
 LOG_EVERY="${LOG_EVERY:-10}"
 REFRESH_EVERY="${REFRESH_EVERY:-20}"
 TRAIN_GPU="${TRAIN_GPU:-0}"
-SERVE_GPU="${SERVE_GPU:-1}"
+SERVE_GPU="${SERVE_GPU:-2}"
+SERVE_VRAM_FRACTION="${SERVE_VRAM_FRACTION:-0.45}"
+MUJOCO_EGL_DEVICE_ID="${MUJOCO_EGL_DEVICE_ID:-2}"
+ROLLOUT_CPUS="${ROLLOUT_CPUS:-20-39}"
+ROLLOUT_MEM_MAX="${ROLLOUT_MEM_MAX:-32G}"
+ROLLOUT_NICE="${ROLLOUT_NICE:-10}"
 LOOP_ROUNDS="${LOOP_ROUNDS:-100}"
 LOOP_SLEEP="${LOOP_SLEEP:-30}"
 SCRIPTED_ROUND_EVERY="${SCRIPTED_ROUND_EVERY:-0}"
@@ -111,12 +116,26 @@ export SCRIPTED_WEIGHT ROLLOUT_WEIGHT USE_CFG CFG_WEIGHT ROLLOUT_SUCCESS_ONLY SC
 export ADV_SCORE_EXACT ADV_USE_PRED_VALUE ADV_LAM ADV_COMPLETION_WEIGHT
 export BETA1 BETA2 WARMUP_STEPS DECAY_STEPS MIN_LR
 export SAVE_EVERY LOG_EVERY REFRESH_EVERY TRAIN_GPU SERVE_GPU LOOP_ROUNDS LOOP_SLEEP SERVER_URL
+export SERVE_VRAM_FRACTION MUJOCO_EGL_DEVICE_ID
 export EVAL_GUI_EPISODES EVAL_GUI_DISPLAY
 export BUCKET SYNC_INTERVAL
 export MLFLOW_TRACKING_URI="${MLFLOW_TRACKING_URI:-$MLFLOW_URI}"
 export RBE_TRACKING RBE_MLFLOW_EXPERIMENT
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
 export TRAIN_PY SIM_PY PYTHONPATH="$ROOT/src"
+
+# Rollout/eval processes (MuJoCo EGL on the 3090) run inside a CPU/memory-limited
+# systemd user scope when available, so they cannot starve the desktop.
+ROLLOUT_WRAP=()
+if command -v systemd-run >/dev/null 2>&1; then
+  _lim=()
+  [[ -n "$ROLLOUT_CPUS" ]] && _lim+=(-p "AllowedCPUs=$ROLLOUT_CPUS")
+  [[ -n "$ROLLOUT_MEM_MAX" ]] && _lim+=(-p "MemoryMax=$ROLLOUT_MEM_MAX")
+  if [[ ${#_lim[@]} -gt 0 ]] && systemd-run --user --scope --quiet "${_lim[@]}" -- true >/dev/null 2>&1; then
+    ROLLOUT_WRAP=(systemd-run --user --scope --quiet "${_lim[@]}" --)
+  fi
+fi
+if [[ -n "$ROLLOUT_NICE" ]]; then ROLLOUT_WRAP+=(nice -n "$ROLLOUT_NICE"); fi
 
 cmd="${1:-help}"
 shift || true
@@ -399,13 +418,13 @@ do_serve() {
   if [[ $FG -eq 1 ]]; then
     log_section "$LOG_DIR/server.log" "serve (fg)"
     env PYTHONPATH="$ROOT/src" CUDA_VISIBLE_DEVICES="$SERVE_GPU" "$TRAIN_PY" "$ROOT/scripts/serve_policy.py" \
-      --run "$RUN" --port "$PORT" --device cuda:0 "$@" 2>&1 | tee -a "$LOG_DIR/server.log"
+      --run "$RUN" --port "$PORT" --device cuda:0 --vram-fraction "$SERVE_VRAM_FRACTION" "$@" 2>&1 | tee -a "$LOG_DIR/server.log"
     return
   fi
   if is_running server; then echo "server already running (pid $(cat "$(pid_file server)"))"; wait_health 30 || true; return 0; fi
   log_section "$LOG_DIR/server.log" "serve"
   nohup env PYTHONPATH="$ROOT/src" CUDA_VISIBLE_DEVICES="$SERVE_GPU" "$TRAIN_PY" "$ROOT/scripts/serve_policy.py" \
-    --run "$RUN" --port "$PORT" --device cuda:0 "$@" >> "$LOG_DIR/server.log" 2>&1 < /dev/null &
+    --run "$RUN" --port "$PORT" --device cuda:0 --vram-fraction "$SERVE_VRAM_FRACTION" "$@" >> "$LOG_DIR/server.log" 2>&1 < /dev/null &
   echo $! > "$(pid_file server)"
   echo "started server pid $! -> $LOG_DIR/server.log"
   wait_health 300
@@ -422,7 +441,8 @@ do_collect_round() {
   fi
   seed_base=$((6000 + idx * 1000))
   local cmd=(
-    env PYTHONPATH="$ROOT/src" MUJOCO_GL=egl "$SIM_PY" "$ROOT/scripts/collect_rollouts.py"
+    env -u DISPLAY -u WAYLAND_DISPLAY PYTHONPATH="$ROOT/src" MUJOCO_GL=egl \
+    MUJOCO_EGL_DEVICE_ID="$MUJOCO_EGL_DEVICE_ID" "$SIM_PY" "$ROOT/scripts/collect_rollouts.py"
     --server "$SERVER_URL" --out "$out"
     --families "${FAMILY_ARR[@]}"
     --episodes-per-family "$COLLECT_EPISODES" --rollouts-per-seed "$ROLLOUTS_PER_SEED"
@@ -430,6 +450,7 @@ do_collect_round() {
     --cameras "${CAMERA_ARR[@]}" --resolution "$RESOLUTION" --chunk-exec "$COLLECT_CHUNK_EXEC"
     --run-dir "$RUN"
   )
+  if [[ ${#ROLLOUT_WRAP[@]} -gt 0 ]]; then cmd=("${ROLLOUT_WRAP[@]}" "${cmd[@]}"); fi
   if [[ "$USE_CFG" == "1" ]]; then cmd+=(--use-cfg); fi
   if [[ -n "$CFG_WEIGHT" ]]; then cmd+=(--cfg-weight "$CFG_WEIGHT"); fi
   if [[ "$ADV_SCORE_EXACT" == "1" ]]; then cmd+=(--score-exact-advantages); fi
@@ -603,7 +624,8 @@ do_eval() {
     >/dev/null 2>&1 || true
   local out="$RUN/eval/$tag"
   local cmd=(
-    env PYTHONPATH="$ROOT/src" MUJOCO_GL=egl "$SIM_PY" "$ROOT/scripts/collect_rollouts.py"
+    env -u DISPLAY -u WAYLAND_DISPLAY PYTHONPATH="$ROOT/src" MUJOCO_GL=egl \
+    MUJOCO_EGL_DEVICE_ID="$MUJOCO_EGL_DEVICE_ID" "$SIM_PY" "$ROOT/scripts/collect_rollouts.py"
     --server "$SERVER_URL" --out "$out"
     --families "${FAMILY_ARR[@]}"
     --episodes-per-family "$EVAL_EPISODES" --rollouts-per-seed 1
@@ -611,6 +633,7 @@ do_eval() {
     --cameras "${CAMERA_ARR[@]}" --resolution "$RESOLUTION" --chunk-exec "$CHUNK_EXEC"
     --overwrite --run-dir "$RUN"
   )
+  if [[ ${#ROLLOUT_WRAP[@]} -gt 0 ]]; then cmd=("${ROLLOUT_WRAP[@]}" "${cmd[@]}"); fi
   if [[ "$USE_CFG" == "1" ]]; then cmd+=(--use-cfg); fi
   if [[ -n "$CFG_WEIGHT" ]]; then cmd+=(--cfg-weight "$CFG_WEIGHT"); fi
   if [[ ${#ARGS[@]} -gt 0 ]]; then cmd+=("${ARGS[@]}"); fi
@@ -734,8 +757,10 @@ do_gui() {
   local rc
   if [[ "$headless" == "1" ]]; then
     echo "Eval (headless, checkpoint $ckpt): $episodes episode(s), seed0=$seed0 -> $out"
-    envcmd=(env -u DISPLAY -u WAYLAND_DISPLAY -u MUJOCO_GL MUJOCO_GL=egl PYTHONPATH="$ROOT/src" "$SIM_PY")
+    envcmd=(env -u DISPLAY -u WAYLAND_DISPLAY -u MUJOCO_GL MUJOCO_GL=egl \
+      MUJOCO_EGL_DEVICE_ID="$MUJOCO_EGL_DEVICE_ID" PYTHONPATH="$ROOT/src" "$SIM_PY")
     envcmd+=("${common[@]}" --no-gui)
+    if [[ ${#ROLLOUT_WRAP[@]} -gt 0 ]]; then envcmd=("${ROLLOUT_WRAP[@]}" "${envcmd[@]}"); fi
   else
     echo "Eval (GUI on $EVAL_GUI_DISPLAY, checkpoint $ckpt): $episodes episode(s), seed0=$seed0 -> $out"
     envcmd=(env -u MUJOCO_GL -u WAYLAND_DISPLAY DISPLAY="$EVAL_GUI_DISPLAY" PYTHONPATH="$ROOT/src" "$SIM_PY")

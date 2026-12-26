@@ -23,7 +23,8 @@
 
 **Ray+MLflow migration Phase A in progress on new branch `ray-mlflow-pipeline` (off `data-training-pipeline` @ 96099fd).** Plan: Phase A = MLflow tracking + move serving/eval/EGL to the 3090 (VRAM cap + cgroup slice) + parallel sharded collector; Phase B = DDP trainer on both A4500s + batch/LR retune validated on 70/140-seed evals; Phase C = Ray core actor/task driver (single-node first, portable to multi-node) + optional Ray Train. `v7 160k` stays frozen; do not change recipe + infra at once.
 - **A1 MLflow DONE (commit on this branch):** `src/roboeval_sol/ops/{tracking,provenance}.py`; MLflow server runs as systemd user unit `roboeval-mlflow.service` (SQLite + `--serve-artifacts`, artifacts `var/mlflow/artifacts`, UI/API http://127.0.0.1:5000, start/refresh via `scripts/run.sh mlflow`); `.venv-ops` has full `mlflow` 3.19, train env (`../lam/.venv`) and sim env (RoboEval `.venv`) have `mlflow-skinny` 3.19 (clean dry-run, no downgrades). Tracking: trainer creates `<run>/mlflow_run_id` + `<run>/mlflow_experiment`, logs params/manifest artifact/step metrics (`policy_*`, `grad_norm`, `lr`, `steps_per_s`)/dataset refresh metrics (`data/*` + `dataset_mix.jsonl`)/checkpoint metadata artifacts (`checkpoints/step_NNNNNN/{config,norm_stats,STEP}`); SIGTERM saves checkpoint and exits gracefully. Collector logs `rollout/*` or `eval/*` metrics (step = policy step) + summary.json artifact when `--run-dir` is passed (run.sh passes it for collect/eval/gui); eval_gui logs `eval/*` + `eval/<tag>/summary.json`; `gate` logs `gate/*` + gate artifact. Client `Tracker` attaches by `<run>/mlflow_run_id`; tracking no-ops gracefully if server/MLflow unavailable (`RBE_TRACKING=0` or `--no-tracking` disables); trainer writes `<run>/manifest.json` (via `scripts/write_manifest.py` / `roboeval_sol.ops.provenance`). Smoke-verified trainer-env + sim-env logging to same run via HTTP server. Tests `tests/test_ops_tracking.py` (6 pass). Not yet smoke-run through a real `train.py` loop / collector / eval_gui (next).
-- **NEXT:** A2 3090 role split (server/eval `CUDA_VISIBLE_DEVICES=2` + `--vram-fraction` + `MUJOCO_EGL_DEVICE_ID` verified, cgroup/CPU slice), A3 parallel sharded collector (`--workers`), B DDP trainer.
+- **A2 3090 role split DONE (this branch):** policy server/eval now default to GPU 2 (RTX 3090): run.sh `SERVE_GPU=2`, `SERVE_VRAM_FRACTION=0.45` (serve_policy `--vram-fraction` → `torch.cuda.set_per_process_memory_fraction` ~11 GB cap), train remains `TRAIN_GPU=0` (DDP will use 0+1). Verified EGL device index 2 = `NVIDIA GeForce RTX 3090/PCIe/SSE2` (`MUJOCO_EGL_DEVICE_ID=2`, requires DISPLAY/WAYLAND unset); run.sh exports `MUJOCO_EGL_DEVICE_ID=2` and collector/eval/headless-show run with `env -u DISPLAY -u WAYLAND_DISPLAY MUJOCO_GL=egl MUJOCO_EGL_DEVICE_ID=$MUJOCO_EGL_DEVICE_ID` inside a systemd user scope `AllowedCPUs=20-39` (`ROLLOUT_CPUS`), `MemoryMax=32G` (`ROLLOUT_MEM_MAX`), `nice -n 10` (`ROLLOUT_NICE`) — all env-overridable. Smoke-verified on 3090: server VRAM 2.2 GB (`capped ... 0.45`), 1-seed headless show success + `eval/*` logged to MLflow, 1-ep collect round logged `rollout/*` + artifact. Experiments `roboeval-smoke*` cleaned. Hard constraint updated below.
+- **NEXT:** A3 parallel sharded collector (`--workers`), B DDP trainer on A4500 #0+#1 + batch/LR retune.
 
 ## LIVE STATUS / NEXT STEPS (2026-12-24 ~11:45 EST)
 
@@ -580,8 +581,12 @@ both stopped). 20-seed eval (2000000-2019, pinned server, log
 
 ## Hard constraints
 
-- **Use only the two RTX A4500 GPUs** (host 0 & 1, 20 GB) for training/inference;
-  avoid GPU 2 (RTX 3090). Always `CUDA_DEVICE_ORDER=PCI_BUS_ID`,
+- **GPU roles on this workstation (updated 2026-12-25 on `ray-mlflow-pipeline`):**
+  A4500 #0 + #1 (20 GB) are for training (DDP); RTX 3090 (GPU 2, 24 GB) is the
+  display GPU and runs the policy server + EGL rollout/eval rendering under a
+  VRAM cap (`SERVE_VRAM_FRACTION=0.45`) and CPU/mem scope (`ROLLOUT_CPUS=20-39`,
+  `ROLLOUT_MEM_MAX=32G`). Do not run training on the 3090. (Old rule: avoid GPU 2.)
+  Always `CUDA_DEVICE_ORDER=PCI_BUS_ID`,
   `CUDA_VISIBLE_DEVICES=0` (train) / `1` (serve); wrapper exports order.
 - **Do NOT switch to pi0.5 / pi05 / OpenPI / JAX.** Policy is SmolVLA-based
   `smolvla_roboeval`.
