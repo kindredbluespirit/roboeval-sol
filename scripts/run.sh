@@ -81,6 +81,10 @@ ROLLOUT_CPUS="${ROLLOUT_CPUS:-20-39}"
 ROLLOUT_MEM_MAX="${ROLLOUT_MEM_MAX:-32G}"
 ROLLOUT_NICE="${ROLLOUT_NICE:-10}"
 COLLECT_WORKERS="${COLLECT_WORKERS:-4}"
+RAY_CPUS="${RAY_CPUS:-$ROLLOUT_CPUS}"
+RAY_MEM_MAX="${RAY_MEM_MAX:-48G}"
+RAY_NICE="${RAY_NICE:-5}"
+RAY_CONCURRENCY="${RAY_CONCURRENCY:-2}"
 LOOP_ROUNDS="${LOOP_ROUNDS:-100}"
 LOOP_SLEEP="${LOOP_SLEEP:-30}"
 SCRIPTED_ROUND_EVERY="${SCRIPTED_ROUND_EVERY:-0}"
@@ -118,7 +122,7 @@ export SCRIPTED_WEIGHT ROLLOUT_WEIGHT USE_CFG CFG_WEIGHT ROLLOUT_SUCCESS_ONLY SC
 export ADV_SCORE_EXACT ADV_USE_PRED_VALUE ADV_LAM ADV_COMPLETION_WEIGHT
 export BETA1 BETA2 WARMUP_STEPS DECAY_STEPS MIN_LR
 export SAVE_EVERY LOG_EVERY REFRESH_EVERY TRAIN_GPU TRAIN_NPROC SERVE_GPU LOOP_ROUNDS LOOP_SLEEP SERVER_URL
-export SERVE_VRAM_FRACTION MUJOCO_EGL_DEVICE_ID COLLECT_WORKERS
+export SERVE_VRAM_FRACTION MUJOCO_EGL_DEVICE_ID COLLECT_WORKERS RAY_CONCURRENCY
 export EVAL_GUI_EPISODES EVAL_GUI_DISPLAY
 export BUCKET SYNC_INTERVAL
 export MLFLOW_TRACKING_URI="${MLFLOW_TRACKING_URI:-$MLFLOW_URI}"
@@ -240,6 +244,11 @@ Commands:
                               background hf_sync collector daemon (pull policy, push rollouts)
   mlflow                      install/start the local MLflow tracking server unit and wait healthy
                               (UI/API at $MLFLOW_URI; set RBE_TRACKING=0 to disable logging)
+  ray [--rounds N] [--concurrency K] [--no-trainer] [--no-eval] [--start-round S]
+                              Ray driver for a run: trainer actor on a4500 x2, policy-server actor on
+                              rtx3090, rollout/eval tasks on egl_render slots, MLflow logged; the
+                              whole Ray cluster runs inside the rollout CPU/memory scope
+                              (RAY_CPUS=$RAY_CPUS, RAY_MEM_MAX=$RAY_MEM_MAX, RAY_CONCURRENCY=$RAY_CONCURRENCY)
 
 Environment overrides (defaults):
   RUN=runs/run1 STORES=data/stores/scripted PORT=8765
@@ -797,6 +806,26 @@ do_scripted() {
   "$ROOT/scripts/scripted_round.sh" "$RUN" "${ARGS[@]}"
 }
 
+do_ray() {
+  # Ray driver: trainer actor on a4500 x2, server on rtx3090, rollout/eval tasks
+  # on egl_render slots; whole cluster runs in a CPU/memory-limited scope.
+  local -a cmd=(env PYTHONPATH="$ROOT/src" "$TRAIN_PY" "$ROOT/scripts/ray_pipeline.py" --run "$RUN" "$@")
+  if command -v systemd-run >/dev/null 2>&1; then
+    local -a lim=()
+    [[ -n "$RAY_CPUS" ]] && lim+=(-p "AllowedCPUs=$RAY_CPUS")
+    [[ -n "$RAY_MEM_MAX" ]] && lim+=(-p "MemoryMax=$RAY_MEM_MAX")
+    if [[ ${#lim[@]} -gt 0 ]] && systemd-run --user --scope --quiet "${lim[@]}" -- true >/dev/null 2>&1; then
+      if [[ -n "$RAY_NICE" ]]; then
+        systemd-run --user --scope --quiet "${lim[@]}" -- nice -n "$RAY_NICE" "${cmd[@]}"
+      else
+        systemd-run --user --scope --quiet "${lim[@]}" -- "${cmd[@]}"
+      fi
+      return $?
+    fi
+  fi
+  "${cmd[@]}"
+}
+
 do_mlflow() {
   # Install/enable the per-user MLflow tracking server unit and wait for health.
   local unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -1004,6 +1033,7 @@ case "$cmd" in
   logs) do_logs ;;
   down) do_down ;;
   mlflow) do_mlflow ;;
+  ray) do_ray "${ARGS[@]}" ;;
   hf) do_hf "${ARGS[@]}" ;;
   sync-trainer) do_sync_daemon trainer "${ARGS[@]}" ;;
   sync-collector) do_sync_daemon collector "${ARGS[@]}" ;;
