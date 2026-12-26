@@ -22,6 +22,7 @@ import argparse
 import json
 import logging
 import random
+import signal
 import sys
 import time
 from pathlib import Path
@@ -43,6 +44,8 @@ from roboeval_sol.data.dataset import (  # noqa: E402
 )
 from roboeval_sol.data.normalize import NormStats, compute_norm_stats  # noqa: E402
 from roboeval_sol.data.store import StoreReader, list_stores  # noqa: E402
+from roboeval_sol.ops.provenance import git_info, write_manifest  # noqa: E402
+from roboeval_sol.ops.tracking import Tracker, tracking_enabled_from_env  # noqa: E402
 from roboeval_sol.rl import RECAPAlgorithm, RECAPConfig  # noqa: E402
 from roboeval_sol.training.collate import (  # noqa: E402
     collate_items,
@@ -350,6 +353,8 @@ def main() -> int:
     p.add_argument("--resume", action="store_true")
     p.add_argument("--resume-from", type=Path, default=None,
                    help="explicit checkpoint directory to resume from (overrides --resume)")
+    p.add_argument("--no-tracking", action="store_true",
+                   help="disable MLflow tracking for this run (also RBE_TRACKING=0)")
     args = p.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
@@ -361,6 +366,30 @@ def main() -> int:
     torch.manual_seed(args.seed)
     np.random.seed(args.seed)
     device = torch.device(args.device)
+
+    # Experiment tracking + provenance (graceful no-op if MLflow/server unavailable).
+    tracker = Tracker(
+        args.run,
+        enabled=(not args.no_tracking) and tracking_enabled_from_env(),
+        run_name=args.run.name,
+    )
+    git = git_info(ROOT)
+    started = tracker.start(tags={
+        "task": os.environ.get("TASK") or "unspecified",
+        "mode": "bc" if args.bc_only else "rl",
+        "run_name": args.run.name,
+        "git_sha": git.get("sha"),
+        "git_branch": git.get("branch"),
+        "git_dirty": git.get("dirty"),
+    })
+    manifest_path = write_manifest(
+        ROOT, args.run, extra={"task": os.environ.get("TASK") or None, "mode": "bc" if args.bc_only else "rl"}
+    )
+    if started:
+        tracker.log_params({f"arg_{k}": v for k, v in sorted(vars(args).items())})
+        tracker.log_artifact(manifest_path)
+        if tracker.run_id:
+            tracker.set_tags({"mlflow_run_id": tracker.run_id})
 
     # discover stores
     scripted_roots = list_stores(args.scripted_stores)
@@ -461,6 +490,12 @@ def main() -> int:
             payload["numpy_rng"] = np.random.get_state()
             payload["python_rng"] = random.getstate()
             torch.save(payload, ckpt / "optimizer_state.pt")
+        if started:
+            art = f"checkpoints/step_{step_value:06d}"
+            for fname in ("config.json", "norm_stats.json", "STEP"):
+                if (ckpt / fname).exists():
+                    tracker.log_artifact(ckpt / fname, artifact_path=art)
+            tracker.set_tags({"checkpoint_latest": str(ckpt)})
         return ckpt
 
     def refresh(step_now: int, tag: str) -> tuple[RoboEvalDataset, object]:
@@ -534,10 +569,24 @@ def main() -> int:
         )
         log.info("%s", msg)
         print(msg, flush=True)
+        if started:
+            tracker.log_metrics(
+                {
+                    "data/frames": len(dataset),
+                    "data/scripted_stores": len(scripted_now),
+                    "data/recovery_stores": len(recovery_now),
+                    "data/rollout_rounds": len(rounds_now),
+                },
+                step=step_now,
+            )
+            with mix_path.open("a") as f:
+                f.write(json.dumps({"step": step_now, "tag": tag, "mix": mix,
+                                    "frames": len(dataset)}) + "\n")
         return dataset, gen()
 
     if args.bc_only:
         print("[train] BC-only mode: scripted stores only; rollout refresh disabled", flush=True)
+    mix_path = args.run / "dataset_mix.jsonl"
     dataset, batch_iter = refresh(start_step, "data")
     sig = (
         _round_signature([] if args.bc_only else _completed_rounds(rollout_dir)),
@@ -555,9 +604,22 @@ def main() -> int:
             f"[train] start_step={start_step} >= --steps={args.steps}: nothing to do",
             flush=True,
         )
+    stop = {"requested": False}
+
+    def _handle_stop(signum, frame):  # noqa: ARG001
+        stop["requested"] = True
+
+    signal.signal(signal.SIGTERM, _handle_stop)
+    signal.signal(signal.SIGINT, _handle_stop)
     t0 = time.time()
     last_log_step = start_step
+    t_start = time.time()
     for step_idx in range(start_step, args.steps):
+        if stop["requested"]:
+            ckpt = _save_ckpt(step_idx)
+            publish_latest(args.run, ckpt)
+            log.info("stop signal received at step %d; saved %s and exiting", step_idx, ckpt)
+            break
         if (
             not args.bc_only
             and args.refresh_every > 0
@@ -592,12 +654,24 @@ def main() -> int:
             print(json.dumps(line), flush=True)
             with metrics_path.open("a") as f:
                 f.write(json.dumps(line) + "\n")
+            if started:
+                mlog = {k: v for k, v in line.items() if k != "time"}
+                mlog["steps_per_s"] = round((step - start_step) / max(time.time() - t_start, 1e-9), 4)
+                opt = algo.get_optimizers().get("actor")
+                if opt is not None and opt.param_groups:
+                    mlog["lr"] = float(opt.param_groups[0]["lr"])
+                tracker.log_metrics(mlog, step=step)
             last_log_step = step
         if args.save_every > 0 and (step % args.save_every == 0 or step == args.steps):
             ckpt = _save_ckpt(step)
             publish_latest(args.run, ckpt)
             log.info("saved checkpoint %s", ckpt)
     log.info("done: %d steps in %.1fs", args.steps, time.time() - t0)
+    if started:
+        tracker.log_artifact(metrics_path)
+        if mix_path.exists():
+            tracker.log_artifact(mix_path)
+        tracker.end()
     return 0
 
 

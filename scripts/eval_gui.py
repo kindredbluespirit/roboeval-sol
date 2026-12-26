@@ -112,6 +112,8 @@ def main():
     ap.add_argument('--out', type=Path, default=None,
                     help='output directory for summary.json (default: runs/<family>/eval/gui_...)')
     ap.add_argument('--tag', default=None, help='optional output tag when --out is omitted')
+    ap.add_argument('--run-dir', type=Path, default=None,
+                    help='run directory to log this eval to in MLflow (shared run id)')
     ap.add_argument('--no-gui', action='store_true')
     ap.add_argument('--sleep', type=float, default=0.5)
     args = ap.parse_args()
@@ -355,6 +357,35 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     (out / 'summary.json').write_text(json.dumps(summary, indent=1))
     print(f"wrote {out / 'summary.json'}", flush=True)
+    if args.run_dir is not None:
+        try:
+            from roboeval_sol.ops.tracking import (
+                log_summary_to_tracker,
+                parse_step_from_checkpoint,
+                tracker_for_run_dir,
+            )
+            t = tracker_for_run_dir(args.run_dir, require_run_id=True, tags={'last_phase': 'show'})
+            if t is not None:
+                step = parse_step_from_checkpoint(summary.get('checkpoint'))
+                log_summary_to_tracker(
+                    t,
+                    summary,
+                    out / 'summary.json',
+                    prefix='eval',
+                    step=step,
+                    artifact_subdir=f'eval/{out.name}',
+                    extra_tags={
+                        'last_checkpoint': str(summary.get('checkpoint')),
+                        'last_policy_step': step,
+                        'last_eval_tag': out.name,
+                    },
+                )
+                for k, v in (summary.get('eval_config') or {}).items():
+                    if isinstance(v, (str, int, float, bool)) or v is None:
+                        t.set_tags({f'show_{k}': v})
+                t.end()
+        except Exception as exc:  # noqa: BLE001 - tracking must never fail an eval
+            print(f"mlflow tracking skipped: {exc}", flush=True)
     if not args.no_gui:
         time.sleep(1.0)
     env.close()

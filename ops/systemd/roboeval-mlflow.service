@@ -1,0 +1,19 @@
+[Unit]
+Description=RoboEval MLflow tracking server (localhost only)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@REPO_ROOT@
+ExecStartPre=/usr/bin/mkdir -p @REPO_ROOT@/var/mlflow/artifacts
+ExecStart=@OPS_PY@ -m mlflow server --backend-store-uri sqlite:///@REPO_ROOT@/var/mlflow/mlflow.db --serve-artifacts --artifacts-destination @REPO_ROOT@/var/mlflow/artifacts --host 127.0.0.1 --port 5000 --workers 1
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+KillSignal=SIGTERM
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=roboeval-mlflow
+
+[Install]
+WantedBy=default.target

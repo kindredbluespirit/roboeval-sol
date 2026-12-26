@@ -178,6 +178,8 @@ def main() -> int:
     p.add_argument("--adv-use-pred-value", action="store_true",
                    help="with --score-exact-advantages: use the damped predicted-value baseline")
     p.add_argument("--timeout", type=float, default=300.0)
+    p.add_argument("--run-dir", type=Path, default=None,
+                   help="run directory to log this round/eval to in MLflow (shared run id)")
     a = p.parse_args()
     hidden_cameras = set(a.hide_cameras or [])
 
@@ -408,6 +410,39 @@ def main() -> int:
     }, indent=1))
     (out / "DONE").write_text(json.dumps({"episodes": writer.num_episodes, "frames": writer.num_frames}) + "\n")
     print(f"wrote {writer.num_episodes} episodes / {writer.num_frames} frames to {out}", flush=True)
+
+    # Optional MLflow logging into the owning run (only when --run-dir is given
+    # and that run already has an MLflow run id created by the trainer).
+    if a.run_dir is not None:
+        try:
+            from roboeval_sol.ops.tracking import (
+                log_summary_to_tracker,
+                parse_step_from_checkpoint,
+                tracker_for_run_dir,
+            )
+
+            phase = "eval" if out.parent.name == "eval" else "rollout"
+            t = tracker_for_run_dir(a.run_dir, require_run_id=True, tags={"last_phase": phase})
+            if t is not None:
+                summary_obj = json.loads((out / "summary.json").read_text())
+                step = writer.info.get("policy_step")
+                if step is None:
+                    step = parse_step_from_checkpoint(writer.info.get("checkpoint"))
+                log_summary_to_tracker(
+                    t,
+                    summary_obj,
+                    out / "summary.json",
+                    prefix=phase,
+                    step=step,
+                    artifact_subdir=f"{phase}s/{out.name}",
+                    extra_tags={
+                        "last_checkpoint": str(writer.info.get("checkpoint")),
+                        "last_policy_step": step,
+                    },
+                )
+                t.end()
+        except Exception as exc:  # noqa: BLE001 - tracking must never fail a collection
+            print(f"mlflow tracking skipped: {exc}", flush=True)
     return 0
 
 

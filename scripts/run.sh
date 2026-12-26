@@ -80,6 +80,10 @@ SCRIPTED_ROUND_EVERY="${SCRIPTED_ROUND_EVERY:-0}"
 SERVER_URL="${SERVER_URL:-http://127.0.0.1:${PORT}}"
 BUCKET="${RBE_BUCKET:-kindredbluespirit/roboeval-sol-run}"
 SYNC_INTERVAL="${SYNC_INTERVAL:-30}"
+MLFLOW_URI="${MLFLOW_URI:-http://127.0.0.1:5000}"
+RBE_TRACKING="${RBE_TRACKING:-1}"
+RBE_MLFLOW_EXPERIMENT="${RBE_MLFLOW_EXPERIMENT:-roboeval}"
+OPS_PY="${OPS_PY:-$ROOT/.venv-ops/bin/python}"
 
 if [[ -z "${TRAIN_PY:-}" ]]; then
   if [[ -x "$ROOT/.venv/bin/python" ]]; then
@@ -109,6 +113,8 @@ export BETA1 BETA2 WARMUP_STEPS DECAY_STEPS MIN_LR
 export SAVE_EVERY LOG_EVERY REFRESH_EVERY TRAIN_GPU SERVE_GPU LOOP_ROUNDS LOOP_SLEEP SERVER_URL
 export EVAL_GUI_EPISODES EVAL_GUI_DISPLAY
 export BUCKET SYNC_INTERVAL
+export MLFLOW_TRACKING_URI="${MLFLOW_TRACKING_URI:-$MLFLOW_URI}"
+export RBE_TRACKING RBE_MLFLOW_EXPERIMENT
 export CUDA_DEVICE_ORDER=PCI_BUS_ID
 export TRAIN_PY SIM_PY PYTHONPATH="$ROOT/src"
 
@@ -211,6 +217,8 @@ Commands:
   sync-trainer [--fg] [args]  background hf_sync trainer daemon (push policies, pull rollouts)
   sync-collector [--fg] [args]
                               background hf_sync collector daemon (pull policy, push rollouts)
+  mlflow                      install/start the local MLflow tracking server unit and wait healthy
+                              (UI/API at $MLFLOW_URI; set RBE_TRACKING=0 to disable logging)
 
 Environment overrides (defaults):
   RUN=runs/run1 STORES=data/stores/scripted PORT=8765
@@ -321,6 +329,9 @@ do_generate() {
 }
 
 do_train() {
+  # Provenance manifest (git state / packages / env) for this run; logged to MLflow.
+  env PYTHONPATH="$ROOT/src" "$TRAIN_PY" "$ROOT/scripts/write_manifest.py" \
+    --run "$RUN" --task "${TASK:-}" --force >/dev/null 2>&1 || true
   local resume_from_args=()
   if [[ -n "${RESUME_FROM:-}" ]]; then resume_from_args=(--resume-from "$RESUME_FROM"); fi
   local success_arg=()
@@ -417,6 +428,7 @@ do_collect_round() {
     --episodes-per-family "$COLLECT_EPISODES" --rollouts-per-seed "$ROLLOUTS_PER_SEED"
     --seed-base "$seed_base" --noise "$NOISE"
     --cameras "${CAMERA_ARR[@]}" --resolution "$RESOLUTION" --chunk-exec "$COLLECT_CHUNK_EXEC"
+    --run-dir "$RUN"
   )
   if [[ "$USE_CFG" == "1" ]]; then cmd+=(--use-cfg); fi
   if [[ -n "$CFG_WEIGHT" ]]; then cmd+=(--cfg-weight "$CFG_WEIGHT"); fi
@@ -597,7 +609,7 @@ do_eval() {
     --episodes-per-family "$EVAL_EPISODES" --rollouts-per-seed 1
     --seed-base "$EVAL_SEED_BASE" --noise 0
     --cameras "${CAMERA_ARR[@]}" --resolution "$RESOLUTION" --chunk-exec "$CHUNK_EXEC"
-    --overwrite
+    --overwrite --run-dir "$RUN"
   )
   if [[ "$USE_CFG" == "1" ]]; then cmd+=(--use-cfg); fi
   if [[ -n "$CFG_WEIGHT" ]]; then cmd+=(--cfg-weight "$CFG_WEIGHT"); fi
@@ -716,7 +728,7 @@ do_gui() {
     "$ROOT/scripts/eval_gui.py"
     --server "$SERVER_URL" "${out_args[@]}" --family "${FAMILY_ARR[0]}"
     --episodes "$episodes" --seed0 "$seed0" --resolution "$RESOLUTION"
-    --chunk-exec "$CHUNK_EXEC" "${cfg[@]}" "${pass[@]}"
+    --chunk-exec "$CHUNK_EXEC" "${cfg[@]}" "${pass[@]}" --run-dir "$RUN"
   )
   local -a envcmd
   local rc
@@ -755,6 +767,31 @@ do_scripted() {
   "$ROOT/scripts/scripted_round.sh" "$RUN" "${ARGS[@]}"
 }
 
+do_mlflow() {
+  # Install/enable the per-user MLflow tracking server unit and wait for health.
+  local unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+  mkdir -p "$unit_dir" "$ROOT/var/mlflow/artifacts"
+  if [[ ! -x "$OPS_PY" ]]; then
+    echo "ops python not found at $OPS_PY (create .venv-ops with mlflow; see AGENTS.md)" >&2
+    return 1
+  fi
+  sed -e "s|@REPO_ROOT@|$ROOT|g" -e "s|@OPS_PY@|$OPS_PY|g" \
+    "$ROOT/ops/systemd/roboeval-mlflow.service" > "$unit_dir/roboeval-mlflow.service"
+  systemctl --user daemon-reload
+  systemctl --user enable roboeval-mlflow.service >/dev/null 2>&1 || true
+  systemctl --user restart roboeval-mlflow.service || return 1
+  for _ in $(seq 1 60); do
+    if curl -fsS -m 2 "$MLFLOW_URI/health" >/dev/null 2>&1; then
+      echo "MLflow server healthy at $MLFLOW_URI (unit roboeval-mlflow.service)"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "MLflow server did not become healthy at $MLFLOW_URI" >&2
+  journalctl --user -u roboeval-mlflow.service -n 20 --no-pager >&2 || true
+  return 1
+}
+
 do_status() {
   echo "RUN=$RUN"
   for svc in trainer server collector sync_trainer sync_collector; do
@@ -770,6 +807,11 @@ do_status() {
   if SERVER_URL="$SERVER_URL" "$TRAIN_PY" -c \
     "import os,urllib.request; print(urllib.request.urlopen(os.environ['SERVER_URL']+'/health', timeout=2).read().decode())" \
     2>/dev/null; then :; else echo "server health: unreachable at $SERVER_URL"; fi
+  if curl -fsS -m 2 "$MLFLOW_TRACKING_URI/health" >/dev/null 2>&1; then
+    echo "mlflow: healthy at $MLFLOW_TRACKING_URI"
+  else
+    echo "mlflow: unreachable at $MLFLOW_TRACKING_URI"
+  fi
   local n_done
   n_done=$(find "$RUN/rollouts" -mindepth 2 -maxdepth 2 -name DONE 2>/dev/null | wc -l | tr -d ' ')
   local n_dirs
@@ -823,12 +865,12 @@ do_gate() {
     echo "gate: eval summary missing at $summary" >&2
     return 1
   fi
-  if ! "$TRAIN_PY" - "$summary" "$RUN/bc_gate.json" "$tag" "$latest" "$BC_GATE_SUCCESS" "$BC_GATE_TP" <<'PY'
+  if ! "$TRAIN_PY" - "$summary" "$RUN/bc_gate.json" "$tag" "$latest" "$BC_GATE_SUCCESS" "$BC_GATE_TP" "$RUN" <<'PY'
 import json, sys, time
 from collections import defaultdict
 from pathlib import Path
 
-summary_path, gate_path, tag, checkpoint, succ_thr, tp_thr = sys.argv[1:7]
+summary_path, gate_path, tag, checkpoint, succ_thr, tp_thr, run_dir = sys.argv[1:8]
 succ_thr, tp_thr = float(succ_thr), float(tp_thr)
 data = json.loads(Path(summary_path).read_text())
 by = defaultdict(list)
@@ -876,6 +918,26 @@ for fam, v in families.items():
         f"  {fam:26s} n={v['n']:3d} success={v['success']:.3f} "
         f"tp={v['tp']:.3f} score={v['score']:.3f}"
     )
+try:
+    from roboeval_sol.ops.tracking import parse_step_from_checkpoint, tracker_for_run_dir
+    t = tracker_for_run_dir(run_dir, require_run_id=True, tags={
+        "last_phase": "gate",
+        "gate_passed": bool(gate["passed"]),
+        "gate_checkpoint": checkpoint,
+        "gate_tag": tag,
+    })
+    if t is not None:
+        step = parse_step_from_checkpoint(checkpoint)
+        gm = {"gate/passed": 1.0 if gate["passed"] else 0.0,
+              "gate/success": gate["success"], "gate/tp": gate["tp"], "gate/score": gate["score"]}
+        for fam, v in families.items():
+            gm[f"gate/{fam}/success"] = v["success"]
+            gm[f"gate/{fam}/tp"] = v["tp"]
+        t.log_metrics(gm, step=step)
+        t.log_artifact(gate_path, artifact_path=f"gate/{tag}")
+        t.end()
+except Exception as exc:  # noqa: BLE001
+    print(f"mlflow gate tracking skipped: {exc}")
 sys.exit(0 if gate["passed"] else 1)
 PY
   then
@@ -911,6 +973,7 @@ case "$cmd" in
   status) do_status ;;
   logs) do_logs ;;
   down) do_down ;;
+  mlflow) do_mlflow ;;
   hf) do_hf "${ARGS[@]}" ;;
   sync-trainer) do_sync_daemon trainer "${ARGS[@]}" ;;
   sync-collector) do_sync_daemon collector "${ARGS[@]}" ;;
